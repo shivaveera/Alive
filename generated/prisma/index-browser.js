@@ -118,11 +118,218 @@ exports.Prisma.TransactionIsolationLevel = makeStrictEnum({
   Serializable: 'Serializable'
 });
 
-exports.Prisma.PostScalarFieldEnum = {
+exports.Prisma.UserScalarFieldEnum = {
   id: 'id',
   name: 'name',
+  email: 'email',
   createdAt: 'createdAt',
   updatedAt: 'updatedAt'
+};
+
+exports.Prisma.ApiKeyScalarFieldEnum = {
+  id: 'id',
+  userId: 'userId',
+  provider: 'provider',
+  keyHash: 'keyHash',
+  keyPreview: 'keyPreview',
+  isValid: 'isValid',
+  createdAt: 'createdAt'
+};
+
+exports.Prisma.ProjectScalarFieldEnum = {
+  id: 'id',
+  name: 'name',
+  description: 'description',
+  context: 'context',
+  folderPath: 'folderPath',
+  workspaceStatus: 'workspaceStatus',
+  workspaceError: 'workspaceError',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+  userId: 'userId'
+};
+
+exports.Prisma.AgentScalarFieldEnum = {
+  id: 'id',
+  projectId: 'projectId',
+  name: 'name',
+  role: 'role',
+  provider: 'provider',
+  model: 'model',
+  systemPrompt: 'systemPrompt',
+  color: 'color',
+  status: 'status',
+  positionX: 'positionX',
+  positionY: 'positionY',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.ConversationScalarFieldEnum = {
+  id: 'id',
+  projectId: 'projectId',
+  title: 'title',
+  type: 'type',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.MessageScalarFieldEnum = {
+  id: 'id',
+  conversationId: 'conversationId',
+  senderType: 'senderType',
+  senderAgentId: 'senderAgentId',
+  targetAgentId: 'targetAgentId',
+  content: 'content',
+  role: 'role',
+  metadata: 'metadata',
+  createdAt: 'createdAt'
+};
+
+exports.Prisma.ProjectFeatureScalarFieldEnum = {
+  id: 'id',
+  projectId: 'projectId',
+  featureId: 'featureId',
+  enabled: 'enabled'
+};
+
+exports.Prisma.AgentArtifactScalarFieldEnum = {
+  id: 'id',
+  agentId: 'agentId',
+  projectId: 'projectId',
+  messageId: 'messageId',
+  filePath: 'filePath',
+  fileName: 'fileName',
+  content: 'content',
+  language: 'language',
+  version: 'version',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.AgentHealthLogScalarFieldEnum = {
+  id: 'id',
+  agentId: 'agentId',
+  lastActive: 'lastActive',
+  isResponsive: 'isResponsive',
+  failureCount: 'failureCount',
+  responseTimeMs: 'responseTimeMs',
+  error: 'error',
+  createdAt: 'createdAt'
+};
+
+exports.Prisma.AgentTaskScalarFieldEnum = {
+  id: 'id',
+  agentId: 'agentId',
+  projectId: 'projectId',
+  runId: 'runId',
+  sessionId: 'sessionId',
+  title: 'title',
+  description: 'description',
+  status: 'status',
+  priority: 'priority',
+  result: 'result',
+  assignedBy: 'assignedBy',
+  assignedByAgentId: 'assignedByAgentId',
+  escalatedFromTestId: 'escalatedFromTestId',
+  completedAt: 'completedAt',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.AgentScoreScalarFieldEnum = {
+  id: 'id',
+  agentId: 'agentId',
+  totalPoints: 'totalPoints',
+  tasksCompleted: 'tasksCompleted',
+  avgResponseTime: 'avgResponseTime',
+  qualityScore: 'qualityScore',
+  speedScore: 'speedScore',
+  reliabilityScore: 'reliabilityScore',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.OrchestrationRunScalarFieldEnum = {
+  id: 'id',
+  projectId: 'projectId',
+  conversationId: 'conversationId',
+  coordinatorAgentId: 'coordinatorAgentId',
+  title: 'title',
+  prompt: 'prompt',
+  status: 'status',
+  phase: 'phase',
+  summary: 'summary',
+  error: 'error',
+  agentCount: 'agentCount',
+  integrationBranch: 'integrationBranch',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+  startedAt: 'startedAt',
+  completedAt: 'completedAt'
+};
+
+exports.Prisma.AgentSessionScalarFieldEnum = {
+  id: 'id',
+  runId: 'runId',
+  agentId: 'agentId',
+  role: 'role',
+  workspacePath: 'workspacePath',
+  branchName: 'branchName',
+  baseRevision: 'baseRevision',
+  latestTask: 'latestTask',
+  lastChangedFile: 'lastChangedFile',
+  lastError: 'lastError',
+  status: 'status',
+  completedAt: 'completedAt',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.RunEventScalarFieldEnum = {
+  id: 'id',
+  runId: 'runId',
+  agentId: 'agentId',
+  sessionId: 'sessionId',
+  type: 'type',
+  title: 'title',
+  content: 'content',
+  payload: 'payload',
+  createdAt: 'createdAt'
+};
+
+exports.Prisma.FileChangeScalarFieldEnum = {
+  id: 'id',
+  projectId: 'projectId',
+  runId: 'runId',
+  sessionId: 'sessionId',
+  agentId: 'agentId',
+  filePath: 'filePath',
+  changeType: 'changeType',
+  status: 'status',
+  summary: 'summary',
+  diffText: 'diffText',
+  baseContent: 'baseContent',
+  nextContent: 'nextContent',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+  approvedAt: 'approvedAt',
+  rejectedAt: 'rejectedAt',
+  promotedAt: 'promotedAt'
+};
+
+exports.Prisma.TestExecutionScalarFieldEnum = {
+  id: 'id',
+  projectId: 'projectId',
+  runId: 'runId',
+  sessionId: 'sessionId',
+  agentId: 'agentId',
+  command: 'command',
+  status: 'status',
+  output: 'output',
+  exitCode: 'exitCode',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt',
+  completedAt: 'completedAt'
 };
 
 exports.Prisma.SortOrder = {
@@ -130,9 +337,29 @@ exports.Prisma.SortOrder = {
   desc: 'desc'
 };
 
+exports.Prisma.NullsOrder = {
+  first: 'first',
+  last: 'last'
+};
+
 
 exports.Prisma.ModelName = {
-  Post: 'Post'
+  User: 'User',
+  ApiKey: 'ApiKey',
+  Project: 'Project',
+  Agent: 'Agent',
+  Conversation: 'Conversation',
+  Message: 'Message',
+  ProjectFeature: 'ProjectFeature',
+  AgentArtifact: 'AgentArtifact',
+  AgentHealthLog: 'AgentHealthLog',
+  AgentTask: 'AgentTask',
+  AgentScore: 'AgentScore',
+  OrchestrationRun: 'OrchestrationRun',
+  AgentSession: 'AgentSession',
+  RunEvent: 'RunEvent',
+  FileChange: 'FileChange',
+  TestExecution: 'TestExecution'
 };
 
 /**
