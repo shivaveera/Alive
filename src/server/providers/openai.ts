@@ -3,11 +3,16 @@ import {
   type AIProvider,
   type ModelInfo,
   type SendMessageOptions,
+  type SendMessageWithToolsOptions,
   type StreamChunk,
+  type ToolCall,
+  type ToolCallableProvider,
+  type ToolCallResponse,
   ProviderError,
+  toolParamsToJsonSchema,
 } from "./base";
 
-export class OpenAIProvider implements AIProvider {
+export class OpenAIProvider implements ToolCallableProvider {
   name = "OpenAI";
   id = "openai";
   private client: OpenAI;
@@ -68,6 +73,75 @@ export class OpenAIProvider implements AIProvider {
       yield { type: "done", content: "" };
     } catch (e) {
       yield { type: "error", content: (e as Error).message };
+    }
+  }
+
+  async sendMessageWithTools(
+    options: SendMessageWithToolsOptions,
+  ): Promise<ToolCallResponse> {
+    const messages: OpenAI.ChatCompletionMessageParam[] = options.messages.map(
+      (m) => ({ role: m.role, content: m.content }),
+    );
+
+    if (options.systemPrompt) {
+      messages.unshift({ role: "system", content: options.systemPrompt });
+    }
+
+    // Append tool results as assistant tool_calls + tool response messages
+    if (options.toolResults?.length) {
+      for (const tr of options.toolResults) {
+        messages.push({
+          role: "tool",
+          tool_call_id: tr.toolCallId,
+          content: tr.content,
+        });
+      }
+    }
+
+    // Convert tool definitions to OpenAI function calling format
+    const tools: OpenAI.ChatCompletionTool[] = (options.tools ?? []).map(
+      (t) => ({
+        type: "function" as const,
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: toolParamsToJsonSchema(t.parameters),
+        },
+      }),
+    );
+
+    try {
+      const response = await this.client.chat.completions.create({
+        model: options.model,
+        max_tokens: options.maxTokens ?? 4096,
+        temperature: options.temperature,
+        messages,
+        ...(tools.length > 0 ? { tools } : {}),
+      });
+
+      const choice = response.choices[0];
+      const text = choice?.message?.content ?? "";
+      const toolCalls: ToolCall[] = (choice?.message?.tool_calls ?? [])
+        .filter((tc): tc is OpenAI.ChatCompletionMessageToolCall & { type: "function" } =>
+          tc.type === "function",
+        )
+        .map((tc) => ({
+          id: tc.id,
+          name: tc.function.name,
+          arguments: JSON.parse(tc.function.arguments || "{}") as Record<
+            string,
+            unknown
+          >,
+        }));
+
+      const hasToolCalls = toolCalls.length > 0;
+      return {
+        text,
+        toolCalls,
+        stopReason: hasToolCalls ? "tool_use" : "end_turn",
+      };
+    } catch (e) {
+      throw new ProviderError("openai", (e as Error).message);
     }
   }
 

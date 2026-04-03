@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
-import { getProviderList, getAllModels, PROVIDER_CONFIGS, type ProviderId } from "~/server/providers/registry";
+import { getProviderList, getAllModels, PROVIDER_CONFIGS, clearProviderCache, type ProviderId } from "~/server/providers/registry";
 import crypto from "crypto";
+import { encrypt } from "~/server/lib/encryption";
 
 export const providerRouter = createTRPCRouter({
   list: publicProcedure.query(() => {
@@ -47,8 +48,25 @@ export const providerRouter = createTRPCRouter({
         throw new Error(`Unknown provider: ${input.provider}`);
       }
 
-      const provider = config.factory(input.apiKey);
-      const isValid = await provider.validateApiKey(input.apiKey);
+      let isValid = false;
+      try {
+        const provider = config.factory(input.apiKey);
+        // 8s timeout — some provider /models endpoints are slow or unsupported
+        const timeoutPromise = new Promise<boolean>((resolve) =>
+          setTimeout(() => resolve(false), 8000),
+        );
+        isValid = await Promise.race([
+          provider.validateApiKey(input.apiKey),
+          timeoutPromise,
+        ]);
+      } catch {
+        isValid = false;
+      }
+
+      const encryptedKey = encrypt(input.apiKey);
+
+      // Invalidate cached provider instances so rotated keys take effect immediately
+      clearProviderCache(input.provider);
 
       return ctx.db.apiKey.upsert({
         where: {
@@ -57,12 +75,13 @@ export const providerRouter = createTRPCRouter({
             provider: input.provider,
           },
         },
-        update: { keyHash, keyPreview, isValid },
+        update: { keyHash, keyPreview, encryptedKey, isValid },
         create: {
           userId: user.id,
           provider: input.provider,
           keyHash,
           keyPreview,
+          encryptedKey,
           isValid,
         },
       });

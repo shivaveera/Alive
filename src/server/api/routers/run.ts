@@ -15,6 +15,7 @@ import {
   rejectFileChange,
   startRun,
 } from "~/server/workbench/runService";
+import { loadApiKeysFromDB } from "~/server/lib/apiKeyLoader";
 
 export const runRouter = createTRPCRouter({
   listByProject: publicProcedure
@@ -83,14 +84,17 @@ export const runRouter = createTRPCRouter({
     .input(
       z.object({
         projectId: z.string(),
+        conversationId: z.string().optional(),
         prompt: z.string().min(1),
         title: z.string().optional(),
         initialAgentIds: z.array(z.string()).default([]),
-        apiKeys: z.record(z.string(), z.string()),
+        apiKeys: z.record(z.string(), z.string()).optional().default({}),
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      return startRun(ctx.db, input);
+      const dbKeys = await loadApiKeysFromDB(ctx.db);
+      const apiKeys = { ...dbKeys, ...input.apiKeys };
+      return startRun(ctx.db, { ...input, apiKeys });
     }),
 
   approveChange: publicProcedure

@@ -55,6 +55,15 @@
 }
 
 @layer utilities {
+  .bg-file-tree-bg {
+    background-color: hsl(var(--card) / 0.78);
+  }
+  .bg-file-tree-hover {
+    background-color: hsl(var(--accent) / 0.9);
+  }
+  .text-folder-icon {
+    color: oklch(0.78 0.14 83);
+  }
   .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: hsl(var(--border)) transparent;

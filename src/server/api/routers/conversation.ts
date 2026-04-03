@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { extendSystemPromptWithProjectState } from "~/server/engine/agentRoles";
 import { sendMessageToAgent, runInterAgentConversation, runTeamDelegation } from "~/server/engine/orchestrator";
 import { runAutonomousBuild } from "~/server/engine/autonomous";
 import { buildScoredPrompt } from "~/server/engine/instructionBuilder";
@@ -8,11 +9,19 @@ import { getAgentRankings } from "~/server/engine/scoring";
 import type { ProviderId } from "~/server/providers/registry";
 import type { ChatMessage } from "~/server/providers/base";
 import { persistAgentResponse, touchConversation } from "~/server/engine/postProcess";
+import { loadApiKeysFromDB } from "~/server/lib/apiKeyLoader";
+import {
+  buildConversationPromptMessages,
+  ensureMainConversation,
+  loadConversationPromptContext,
+} from "~/server/lib/conversationMemory";
 
 export const conversationRouter = createTRPCRouter({
   listByProject: publicProcedure
     .input(z.object({ projectId: z.string() }))
     .query(async ({ ctx, input }) => {
+      await ensureMainConversation(ctx.db, input.projectId);
+
       return ctx.db.conversation.findMany({
         where: { projectId: input.projectId },
         include: {
@@ -67,10 +76,32 @@ export const conversationRouter = createTRPCRouter({
         conversationId: z.string(),
         content: z.string(),
         targetAgentIds: z.array(z.string()),
-        apiKeys: z.record(z.string(), z.string()),
+        apiKeys: z.record(z.string(), z.string()).optional().default({}),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const dbKeys = await loadApiKeysFromDB(ctx.db);
+      input = { ...input, apiKeys: { ...dbKeys, ...input.apiKeys } };
+      const conversation = await ctx.db.conversation.findUniqueOrThrow({
+        where: { id: input.conversationId },
+        include: {
+          project: {
+            select: {
+              id: true,
+              context: true,
+              sharedMemory: true,
+              teamLeadAgentId: true,
+              teamLead: { select: { name: true } },
+            },
+          },
+        },
+      });
+      const targetAgentIds =
+        input.targetAgentIds.length > 0
+          ? input.targetAgentIds
+          : conversation.project.teamLeadAgentId
+            ? [conversation.project.teamLeadAgentId]
+            : [];
       // Save user message
       await ctx.db.message.create({
         data: {
@@ -82,17 +113,15 @@ export const conversationRouter = createTRPCRouter({
       });
       await touchConversation(ctx.db, input.conversationId);
 
-      // Get conversation history
-      const history = await ctx.db.message.findMany({
-        where: { conversationId: input.conversationId },
-        orderBy: { createdAt: "desc" },
-        take: 50,
-      }).then((messages) => messages.reverse());
+      const conversationContext = await loadConversationPromptContext(
+        ctx.db,
+        input.conversationId,
+      );
 
       const responses: Array<{ agentId: string; agentName: string; content: string }> = [];
 
       // Send to each targeted agent
-      for (const agentId of input.targetAgentIds) {
+      for (const agentId of targetAgentIds) {
         const agent = await ctx.db.agent.findUniqueOrThrow({
           where: { id: agentId },
         });
@@ -113,35 +142,44 @@ export const conversationRouter = createTRPCRouter({
         });
 
         try {
-          const messages: ChatMessage[] = history.map((m) => ({
-            role: m.role as "user" | "assistant",
-            content:
-              m.senderType === "agent"
-                ? `[${m.senderAgentId === agentId ? "You" : "Another agent"} said]: ${m.content}`
-                : m.content,
-          }));
+          const messages: ChatMessage[] = buildConversationPromptMessages(
+            conversationContext,
+            agentId,
+          );
 
           // Build scored prompt
           const agentTasks = await getAgentTasksForPrompt(ctx.db, agentId);
           const score = await ctx.db.agentScore.findUnique({ where: { agentId } });
-          const conv = await ctx.db.conversation.findUniqueOrThrow({ where: { id: input.conversationId } });
-          const rankings = await getAgentRankings(ctx.db, conv.projectId);
+          const rankings = await getAgentRankings(ctx.db, conversation.project.id);
           const scoredPrompt = buildScoredPrompt(
             agent.name, agent.role, agent.systemPrompt, score,
             agentTasks.map((t) => ({ title: t.title, status: t.status, priority: t.priority })),
             rankings.map((r) => ({ name: r.name, totalPoints: r.totalPoints })),
           );
+          const runtimePrompt = extendSystemPromptWithProjectState(scoredPrompt, {
+            projectContext: conversation.project.context,
+            sharedMemory: conversation.project.sharedMemory,
+            isTeamLead: agent.id === conversation.project.teamLeadAgentId,
+            teamLeadName: conversation.project.teamLead?.name ?? null,
+          });
 
           const startTime = Date.now();
           const response = await sendMessageToAgent(
-            { id: agent.id, status: "thinking", provider: agent.provider as ProviderId, model: agent.model, systemPrompt: scoredPrompt, apiKey },
+            {
+              id: agent.id,
+              status: "thinking",
+              provider: agent.provider as ProviderId,
+              model: agent.model,
+              systemPrompt: runtimePrompt,
+              apiKey,
+            },
             messages,
           );
           const responseTimeMs = Date.now() - startTime;
 
           await persistAgentResponse({
             db: ctx.db,
-            projectId: conv.projectId,
+            projectId: conversation.project.id,
             conversationId: input.conversationId,
             agentId,
             content: response,
@@ -177,17 +215,19 @@ export const conversationRouter = createTRPCRouter({
         content: z.string(),
         leadAgentId: z.string(),
         teamAgentIds: z.array(z.string()),
-        apiKeys: z.record(z.string(), z.string()),
+        apiKeys: z.record(z.string(), z.string()).optional().default({}),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const dbKeys = await loadApiKeysFromDB(ctx.db);
+      const apiKeys = { ...dbKeys, ...input.apiKeys };
       return runTeamDelegation(
         ctx.db,
         input.conversationId,
         input.content,
         input.leadAgentId,
         input.teamAgentIds,
-        input.apiKeys,
+        apiKeys,
       );
     }),
 
@@ -202,11 +242,13 @@ export const conversationRouter = createTRPCRouter({
         projectContext: z.string(),
         leadAgentId: z.string(),
         teamAgentIds: z.array(z.string()),
-        apiKeys: z.record(z.string(), z.string()),
+        apiKeys: z.record(z.string(), z.string()).optional().default({}),
         maxRounds: z.number().min(1).max(10).default(3),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const dbKeys = await loadApiKeysFromDB(ctx.db);
+      const apiKeys = { ...dbKeys, ...input.apiKeys };
       const leadAgent = await ctx.db.agent.findUniqueOrThrow({
         where: { id: input.leadAgentId },
       });
@@ -220,7 +262,7 @@ export const conversationRouter = createTRPCRouter({
         input.projectContext,
         leadAgent,
         teamAgents,
-        input.apiKeys,
+        apiKeys,
         input.maxRounds,
       );
     }),
@@ -232,17 +274,19 @@ export const conversationRouter = createTRPCRouter({
         initiatorAgentId: z.string(),
         targetAgentId: z.string(),
         prompt: z.string(),
-        apiKeys: z.record(z.string(), z.string()),
+        apiKeys: z.record(z.string(), z.string()).optional().default({}),
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      const dbKeys = await loadApiKeysFromDB(ctx.db);
+      const apiKeys = { ...dbKeys, ...input.apiKeys };
       return runInterAgentConversation(
         ctx.db,
         input.conversationId,
         input.initiatorAgentId,
         input.targetAgentId,
         input.prompt,
-        input.apiKeys,
+        apiKeys,
       );
     }),
 });

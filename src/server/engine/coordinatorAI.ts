@@ -71,6 +71,7 @@ export async function executeCoordinatorDirectives(
   defaultProvider: string,
   defaultModel: string,
   projectContext: string,
+  sharedMemory?: string,
 ): Promise<string[]> {
   const newAgentIds: string[] = [];
 
@@ -82,7 +83,11 @@ export async function executeCoordinatorDirectives(
   for (const directive of directives.newAgents.slice(0, maxNew)) {
     const roleTemplate = AGENT_ROLES.find((r) => r.role === directive.role);
     const systemPrompt = roleTemplate
-      ? generateSystemPrompt(roleTemplate.systemPromptTemplate, projectContext)
+      ? generateSystemPrompt(
+          roleTemplate.systemPromptTemplate,
+          projectContext,
+          sharedMemory,
+        )
       : `You are ${directive.name}. Your role: ${directive.role}.\n\nProject Context:\n${projectContext}`;
 
     const agent = await db.agent.create({

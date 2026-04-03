@@ -44,3 +44,12 @@ yarn-error.log*
 
 # idea files
 .idea
+
+# local tooling
+.claude/
+.codex/
+.playwright-cli/
+frontend/.claude/
+
+# generated artifacts
+generated/

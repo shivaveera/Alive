@@ -1,15 +1,55 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, Settings, Sparkles, FolderOpen, Bot, Activity, GitBranch } from "lucide-react";
+import {
+  Plus,
+  Settings,
+  Sparkles,
+  FolderOpen,
+  Bot,
+  Activity,
+  GitBranch,
+  ChevronLeft,
+  Loader2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TopBar } from "@/components/layout/TopBar";
 import { cn } from "@/lib/utils";
-import { useQuery } from "@tanstack/react-query";
-import { trpcQuery } from "@/lib/api";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { trpcQuery, trpcMutation } from "@/lib/api";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
 
 export default function Dashboard() {
+  const [open, setOpen] = useState(false);
+  const [pathPickerOpen, setPathPickerOpen] = useState(false);
+  const [browsePath, setBrowsePath] = useState<string | undefined>(undefined);
+  const [form, setForm] = useState({ name: '', description: '', folderPath: '' });
+
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
   const { data: rawProjects = [], isLoading } = useQuery({
     queryKey: ['projects'],
     queryFn: () => trpcQuery('project.list'),
+  });
+
+  const {
+    data: browseData,
+    isLoading: browsingLoading,
+    error: browsingError,
+  } = useQuery({
+    queryKey: ['workspace-browse', browsePath ?? '__home__'],
+    queryFn: () => trpcQuery('workspace.browseDirectories', browsePath ? { path: browsePath } : {}),
+    enabled: pathPickerOpen,
   });
 
   const projects = rawProjects.map((p: any) => ({
@@ -17,23 +57,67 @@ export default function Dashboard() {
     name: p.name,
     description: p.description ?? '',
     agentCount: p.agents?.length ?? 0,
-    isRunning: false,
+    isRunning: (p.runs ?? []).some((r: any) => r.status === 'running'),
     lastRun: p.updatedAt ? new Date(p.updatedAt).toLocaleDateString() : undefined,
     workspace: p.folderPath ?? undefined,
     agents: (p.agents ?? []).map((a: any) => ({
       name: a.name,
       role: a.role,
-      task: 'Ready',
-      status: 'idle' as const,
-      isLead: false,
+      task: a.status === 'idle' ? 'Ready' : a.status,
+      status: a.status as string,
+      isLead: a.id === p.teamLeadAgentId || (!p.teamLeadAgentId && a.role === 'senior-dev'),
     })),
   }));
+
+  const createProject = useMutation({
+    mutationFn: (data: { name: string; description?: string; folderPath?: string }) =>
+      trpcMutation('project.create', data),
+    onSuccess: (project: any) => {
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      setOpen(false);
+      setPathPickerOpen(false);
+      setForm({ name: '', description: '', folderPath: '' });
+      window.location.href = `/project/${project.id}`;
+    },
+    onError: (e: any) => toast({ title: 'Failed', description: e.message, variant: 'destructive' }),
+  });
 
   const stats = [
     { label: "Projects", value: projects.length, icon: FolderOpen },
     { label: "Agents", value: projects.reduce((s: number, p: any) => s + p.agentCount, 0), icon: Bot },
     { label: "Workspaces", value: projects.filter((p: any) => p.workspace).length, icon: GitBranch },
+    { label: "Active Runs", value: projects.filter((p: any) => p.isRunning).length, icon: Activity },
   ];
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    createProject.mutate({
+      name: form.name.trim(),
+      description: form.description.trim() || undefined,
+      folderPath: form.folderPath.trim() || undefined,
+    });
+  }
+
+  function folderNameFromPath(value: string) {
+    const trimmed = value.replace(/[\\/]+$/, "");
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    return parts.at(-1) ?? "";
+  }
+
+  function openPathPicker() {
+    setBrowsePath(form.folderPath.trim() || undefined);
+    setPathPickerOpen(true);
+  }
+
+  function selectFolderPath(folderPath: string) {
+    setForm((current) => ({
+      ...current,
+      folderPath,
+      name: current.name.trim() ? current.name : folderNameFromPath(folderPath),
+    }));
+    setPathPickerOpen(false);
+  }
 
   if (isLoading) {
     return (
@@ -62,7 +146,7 @@ export default function Dashboard() {
           </div>
 
           {/* Stats */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-4 gap-4">
             {stats.map((stat) => (
               <div
                 key={stat.label}
@@ -81,10 +165,156 @@ export default function Dashboard() {
 
           {/* Quick actions */}
           <div className="flex items-center gap-3">
-            <Button size="sm" className="gap-2">
-              <Plus className="w-4 h-4" />
-              New Project
-            </Button>
+            <Dialog open={open} onOpenChange={setOpen}>
+              <Button size="sm" className="gap-2" onClick={() => setOpen(true)}>
+                <Plus className="w-4 h-4" />
+                New Project
+              </Button>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>New Project</DialogTitle>
+                </DialogHeader>
+                <form onSubmit={handleSubmit} className="space-y-4 pt-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="proj-name">Name <span className="text-destructive">*</span></Label>
+                    <Input
+                      id="proj-name"
+                      value={form.name}
+                      onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                      placeholder="My Project"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="proj-description">Description</Label>
+                    <Textarea
+                      id="proj-description"
+                      value={form.description}
+                      onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                      placeholder="What does this project do?"
+                      rows={3}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="proj-folder">Folder Path</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="proj-folder"
+                        value={form.folderPath}
+                        onChange={(e) => setForm((f) => ({ ...f, folderPath: e.target.value }))}
+                        placeholder="/absolute/path/to/project"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={openPathPicker}
+                        className="shrink-0"
+                      >
+                        Browse
+                      </Button>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Every new project starts with a default team: Team Lead, Architect, UI/UX Frontend, Backend, and Tester.
+                    </p>
+                  </div>
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={!form.name.trim() || createProject.isPending}
+                    >
+                      {createProject.isPending ? 'Creating…' : 'Create Project'}
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+            <Dialog open={pathPickerOpen} onOpenChange={setPathPickerOpen}>
+              <DialogContent className="sm:max-w-[560px]">
+                <DialogHeader>
+                  <DialogTitle>Select Project Path</DialogTitle>
+                </DialogHeader>
+                <div className="space-y-4 pt-2">
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!browseData?.parentPath}
+                      onClick={() => browseData?.parentPath && setBrowsePath(browseData.parentPath)}
+                      className="gap-1.5"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      Up
+                    </Button>
+                    <div className="min-w-0 flex-1 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs font-mono text-muted-foreground">
+                      {browseData?.currentPath ?? browsePath ?? "Loading..."}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-border bg-card">
+                    {browsingLoading ? (
+                      <div className="flex items-center justify-center gap-2 px-4 py-12 text-sm text-muted-foreground">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Loading folders...
+                      </div>
+                    ) : browsingError ? (
+                      <div className="px-4 py-10 text-sm text-muted-foreground text-center">
+                        Failed to load folders.
+                      </div>
+                    ) : (
+                      <div className="max-h-[320px] overflow-y-auto p-2 scrollbar-thin">
+                        {(browseData?.directories ?? []).length > 0 ? (
+                          browseData!.directories.map((directory: any) => (
+                            <button
+                              key={directory.path}
+                              type="button"
+                              onClick={() => setBrowsePath(directory.path)}
+                              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              <FolderOpen className="w-4 h-4 shrink-0 opacity-70" />
+                              <span className="truncate">{directory.name}</span>
+                            </button>
+                          ))
+                        ) : (
+                          <div className="px-4 py-10 text-sm text-muted-foreground text-center">
+                            No subfolders found here.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setPathPickerOpen(false)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() =>
+                        browseData?.currentPath && selectFolderPath(browseData.currentPath)
+                      }
+                      disabled={!browseData?.currentPath}
+                    >
+                      Use This Folder
+                    </Button>
+                  </DialogFooter>
+                </div>
+              </DialogContent>
+            </Dialog>
             <Button variant="outline" size="sm" asChild>
               <Link to="/settings" className="gap-2">
                 <Settings className="w-4 h-4" />
@@ -106,7 +336,6 @@ export default function Dashboard() {
             </h3>
             <div className="divide-y divide-border rounded-lg border border-border overflow-hidden">
               {projects.map((project) => {
-                const lead = project.agents.find((a: any) => a.isLead);
                 return (
                   <Link
                     key={project.id}
@@ -129,7 +358,11 @@ export default function Dashboard() {
                         <span className="text-xs text-muted-foreground">{project.lastRun}</span>
                       )}
                     </div>
-                    <p className="text-xs text-muted-foreground mb-3">{project.description}</p>
+                    <p className="text-xs text-muted-foreground mb-2">{project.description}</p>
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground mb-2.5">
+                      <span>{project.agentCount} agent{project.agentCount !== 1 ? 's' : ''}</span>
+                      {project.workspace && <span>· {project.workspace}</span>}
+                    </div>
                     <div className="flex items-center gap-3 flex-wrap">
                       {project.agents.map((agent: any) => (
                         <div key={agent.name} className="flex items-center gap-1.5 text-xs">

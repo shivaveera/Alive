@@ -6,9 +6,11 @@
  * TL;DR - This is where all the tRPC server stuff is created and plugged in. The pieces you will
  * need to use are documented accordingly near the end.
  */
-import { initTRPC } from "@trpc/server";
+import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { ZodError } from "zod";
+
+export { TRPCError };
 
 import { db } from "~/server/db";
 
@@ -41,8 +43,14 @@ export const createTRPCContext = async (opts: { headers: Headers }) => {
 const t = initTRPC.context<typeof createTRPCContext>().create({
   transformer: superjson,
   errorFormatter({ shape, error }) {
+    // Wrap plain errors so the real message is surfaced to the client
+    const message =
+      error.code === "INTERNAL_SERVER_ERROR" && error.cause instanceof Error
+        ? error.cause.message
+        : shape.message;
     return {
       ...shape,
+      message,
       data: {
         ...shape.data,
         zodError:

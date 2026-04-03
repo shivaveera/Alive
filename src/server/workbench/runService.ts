@@ -1,12 +1,22 @@
 import type { PrismaClient } from "../../../generated/prisma";
-import { assertProjectFeaturesEnabled } from "../engine/featureRuntime";
-import { sendMessageToAgent } from "../engine/orchestrator";
+import { parseArtifactsFromMessage } from "../engine/artifactParser";
+import { extendSystemPromptWithProjectState } from "../engine/agentRoles";
+import { assertProjectFeaturesEnabled, getProjectFeatureMap } from "../engine/featureRuntime";
+import { sendMessageToAgent, sendMessageToAgentWithTools } from "../engine/orchestrator";
 import type { ProviderId } from "../providers/registry";
+import { classifyAIError } from "../providers/base";
+import { createDefaultToolRegistry } from "../engine/tools";
 import { persistAgentResponse, touchConversation } from "../engine/postProcess";
+import {
+  buildConversationPromptMessages,
+  loadConversationPromptContext,
+} from "../lib/conversationMemory";
 import { appendRunEvent, normalizeRunEvent } from "./eventStreamService";
 import {
+  cleanupRunWorktrees,
   createAgentSessionWorkspace,
   detectProjectCommands,
+  ensureProjectWorkspace,
   listWorkspaceTree,
   promoteSessionFile,
   readWorkspaceFile,
@@ -18,10 +28,12 @@ import {
 
 interface StartRunInput {
   projectId: string;
+  conversationId?: string;
   prompt: string;
   initialAgentIds: string[];
   apiKeys: Record<string, string>;
   title?: string;
+  mode?: "user" | "heartbeat";
 }
 
 interface ExecuteRunInput extends StartRunInput {
@@ -29,6 +41,7 @@ interface ExecuteRunInput extends StartRunInput {
   conversationId: string;
   coordinatorId: string;
   selectedAgentIds: string[];
+  workspaceRootPath: string | null;
 }
 
 type AgentRecord = {
@@ -39,6 +52,7 @@ type AgentRecord = {
   model: string;
   systemPrompt: string;
   projectId: string;
+  allowedTools?: string | null;
 };
 
 type ReviewDecision = {
@@ -58,37 +72,17 @@ export async function startRun(
     },
   });
 
-  const workspace = await syncProjectWorkspaceStatus(
-    db,
-    project.id,
-    project.folderPath,
+  // Auto-create workspace if none exists — agents need a folder to write files
+  const workspace = await ensureProjectWorkspace(db, project.id);
+  const workspaceRootPath = workspace.status === "connected" ? workspace.rootPath : null;
+
+  const selectedAgents = selectInitialAgents(
+    project.agents,
+    input.initialAgentIds,
+    project.teamLeadAgentId ? [project.teamLeadAgentId] : [],
   );
-
-  if (workspace.status !== "connected" || !workspace.rootPath) {
-    throw new Error(workspace.error ?? "Project workspace is not connected.");
-  }
-
-  await assertProjectFeaturesEnabled(db, project.id, [
-    {
-      id: "agent-coordinator",
-      message: "Coordinator Mode must be enabled for real coding runs.",
-    },
-    {
-      id: "agent-tools",
-      message: "Agent Tools must be enabled for real coding runs.",
-    },
-    {
-      id: "git-integration",
-      message: "Git Integration must be enabled for real coding runs.",
-    },
-    {
-      id: "streaming-responses",
-      message: "Streaming Responses must be enabled for live workbench runs.",
-    },
-  ]);
-
-  const selectedAgents = selectInitialAgents(project.agents, input.initialAgentIds);
   const coordinator =
+    project.agents.find((agent) => agent.id === project.teamLeadAgentId) ??
     selectedAgents.find((agent) => agent.role === "senior-dev") ??
     project.agents.find((agent) => agent.role === "senior-dev") ??
     selectedAgents[0];
@@ -104,13 +98,24 @@ export async function startRun(
     );
   }
 
-  const conversation = await db.conversation.create({
-    data: {
-      projectId: project.id,
-      title: input.title ?? input.prompt.slice(0, 60),
-      type: "agent-agent",
-    },
-  });
+  const conversation = input.conversationId
+    ? await db.conversation.findFirst({
+        where: {
+          id: input.conversationId,
+          projectId: project.id,
+        },
+      })
+    : await db.conversation.create({
+        data: {
+          projectId: project.id,
+          title: input.title ?? input.prompt.slice(0, 60),
+          type: "agent-agent",
+        },
+      });
+
+  if (!conversation) {
+    throw new Error("Conversation not found for this project.");
+  }
 
   await db.message.create({
     data: {
@@ -121,6 +126,7 @@ export async function startRun(
     },
   });
   await touchConversation(db, conversation.id);
+  await loadConversationPromptContext(db, conversation.id);
 
   const run = await db.orchestrationRun.create({
     data: {
@@ -155,6 +161,7 @@ export async function startRun(
     conversationId: conversation.id,
     coordinatorId: coordinator.id,
     selectedAgentIds: selectedAgents.map((agent) => agent.id),
+    workspaceRootPath,
   };
 
   globalThis.setTimeout(() => {
@@ -177,19 +184,17 @@ async function executeRunLifecycle(
     },
   });
 
-  const workspace = await syncProjectWorkspaceStatus(
-    db,
-    project.id,
-    project.folderPath,
+  // Use workspace from startRun if connected, otherwise proceed without it
+  const workspaceRootPath = input.workspaceRootPath;
+
+  const selectedAgents = selectInitialAgents(
+    project.agents,
+    input.selectedAgentIds,
+    project.teamLeadAgentId ? [project.teamLeadAgentId] : [],
   );
-
-  if (workspace.status !== "connected" || !workspace.rootPath) {
-    throw new Error(workspace.error ?? "Project workspace is not connected.");
-  }
-
-  const selectedAgents = selectInitialAgents(project.agents, input.selectedAgentIds);
   const coordinator =
     project.agents.find((agent) => agent.id === input.coordinatorId) ??
+    project.agents.find((agent) => agent.id === project.teamLeadAgentId) ??
     selectedAgents.find((agent) => agent.role === "senior-dev") ??
     selectedAgents[0];
 
@@ -211,6 +216,16 @@ async function executeRunLifecycle(
       role: agent.role,
     })),
     project.context ?? "",
+    project.sharedMemory ?? "",
+    input.mode ?? "user",
+  );
+
+  const teamLeadName =
+    project.agents.find((agent) => agent.id === project.teamLeadAgentId)?.name ??
+    null;
+  const planningConversationContext = await loadConversationPromptContext(
+    db,
+    input.conversationId,
   );
 
   const planningStartedAt = Date.now();
@@ -220,10 +235,21 @@ async function executeRunLifecycle(
       status: "thinking",
       provider: coordinator.provider as ProviderId,
       model: coordinator.model,
-      systemPrompt: coordinator.systemPrompt,
+      systemPrompt: extendSystemPromptWithProjectState(coordinator.systemPrompt, {
+        projectContext: project.context,
+        sharedMemory: project.sharedMemory,
+        isTeamLead: coordinator.id === project.teamLeadAgentId,
+        teamLeadName,
+      }),
       apiKey: coordinatorKey,
     },
-    [{ role: "user", content: planningPrompt }],
+    [
+      ...buildConversationPromptMessages(
+        planningConversationContext,
+        coordinator.id,
+      ),
+      { role: "user", content: planningPrompt },
+    ],
   );
 
   const planningPersisted = await persistAgentResponse({
@@ -273,6 +299,7 @@ async function executeRunLifecycle(
     planningResponse,
     selectedAgents.filter((agent) => agent.id !== coordinator.id),
     input.prompt,
+    { fallbackToAll: (input.mode ?? "user") !== "heartbeat" },
   );
 
   await db.orchestrationRun.update({
@@ -280,6 +307,10 @@ async function executeRunLifecycle(
     data: { phase: "execution", agentCount: selectedAgents.length },
   });
 
+  const executionConversationContext = await loadConversationPromptContext(
+    db,
+    input.conversationId,
+  );
   const codingSessions = [];
   for (const delegation of delegations) {
     const agent = selectedAgents.find(
@@ -310,21 +341,28 @@ async function executeRunLifecycle(
       continue;
     }
 
-    const sessionWorkspace = await createAgentSessionWorkspace(
-      workspace.rootPath,
-      project.id,
-      input.runId,
-      agent.id,
-    );
+    // Create workspace session if workspace is connected, otherwise use temp path
+    let sessionWorkspacePath = `/tmp/ao-${input.runId}-${agent.id}`;
+    let baseRevision = "";
+    if (workspaceRootPath) {
+      const sessionWorkspace = await createAgentSessionWorkspace(
+        workspaceRootPath,
+        project.id,
+        input.runId,
+        agent.id,
+      );
+      sessionWorkspacePath = sessionWorkspace.workspacePath;
+      baseRevision = sessionWorkspace.baseRevision;
+    }
 
     const session = await db.agentSession.create({
       data: {
         runId: input.runId,
         agentId: agent.id,
         role: agent.role,
-        workspacePath: sessionWorkspace.workspacePath,
+        workspacePath: sessionWorkspacePath,
         branchName: `ao/${input.runId}/${agent.id}`,
-        baseRevision: sessionWorkspace.baseRevision,
+        baseRevision,
         latestTask: delegation.task,
         status: "running",
       },
@@ -357,25 +395,98 @@ async function executeRunLifecycle(
       content: delegation.task,
     });
 
-    const codingPrompt = await buildCodingPrompt(
-      workspace.rootPath,
-      project.context ?? "",
-      input.prompt,
-      delegation.task,
-    );
+    // Wrap each agent's execution in try/catch so one failure doesn't kill the whole run
+    try {
+    const codingPrompt = workspaceRootPath
+      ? await buildCodingPrompt(
+          workspaceRootPath,
+          project.context ?? "",
+          project.sharedMemory ?? "",
+          input.prompt,
+          delegation.task,
+        )
+      : buildSimplePrompt(
+          project.context ?? "",
+          project.sharedMemory ?? "",
+          input.prompt,
+          delegation.task,
+        );
 
     const codingStartedAt = Date.now();
-    const response = await sendMessageToAgent(
-      {
-        id: agent.id,
-        status: "thinking",
-        provider: agent.provider as ProviderId,
-        model: agent.model,
-        systemPrompt: agent.systemPrompt,
-        apiKey: agentKey,
-      },
-      [{ role: "user", content: codingPrompt }],
-    );
+    const features = await getProjectFeatureMap(db, project.id);
+    const useTools = features["agent-tools"] === true && workspaceRootPath;
+
+    const agentState = {
+      id: agent.id,
+      status: "thinking" as const,
+      provider: agent.provider as ProviderId,
+      model: agent.model,
+      systemPrompt: extendSystemPromptWithProjectState(agent.systemPrompt, {
+        projectContext: project.context,
+        sharedMemory: project.sharedMemory,
+        isTeamLead: agent.id === project.teamLeadAgentId,
+        teamLeadName,
+      }),
+      apiKey: agentKey,
+    };
+    const agentMessages = [
+      ...buildConversationPromptMessages(
+        executionConversationContext,
+        agent.id,
+      ),
+      { role: "user" as const, content: codingPrompt },
+    ];
+
+    let response: string;
+    if (useTools) {
+      const registry = createDefaultToolRegistry();
+      const allowedTools: string[] | null = agent.allowedTools
+        ? (JSON.parse(agent.allowedTools) as string[])
+        : null;
+      const toolDefs = registry.getToolDefinitions(allowedTools);
+      const toolCtx = {
+        workspacePath: workspaceRootPath,
+        agentId: agent.id,
+        projectId: project.id,
+        runId: input.runId,
+        sessionId: session.id,
+      };
+
+      const result = await sendMessageToAgentWithTools(
+        agentState,
+        agentMessages,
+        toolDefs,
+        toolCtx,
+      );
+      response = result.text;
+
+      // Record tool executions
+      for (const log of result.toolLog) {
+        await db.toolExecution.create({
+          data: {
+            runId: input.runId,
+            sessionId: session.id,
+            agentId: agent.id,
+            toolName: log.name,
+            input: JSON.stringify(log.args),
+            output: log.result,
+            duration: log.duration,
+            isError: log.isError,
+          },
+        });
+        await appendRunEvent(db, {
+          runId: input.runId,
+          agentId: agent.id,
+          sessionId: session.id,
+          type: "tool.called",
+          title: `${agent.name} called ${log.name}`,
+          content: log.result.slice(0, 200),
+          payload: { toolName: log.name, args: log.args, duration: log.duration },
+        });
+      }
+    } else {
+      response = await sendMessageToAgent(agentState, agentMessages);
+    }
 
     await persistAgentResponse({
       db,
@@ -388,7 +499,69 @@ async function executeRunLifecycle(
       responseTimeMs: Date.now() - codingStartedAt,
     });
 
-    const changedFiles = await writeArtifactsToSession(session.workspacePath, response);
+    let changedFiles = workspaceRootPath
+      ? await writeArtifactsToSession(sessionWorkspacePath, response)
+      : [];
+    let sessionStatus: "changes-ready" | "no-changes" | "idle" =
+      workspaceRootPath && changedFiles.length === 0
+        ? "no-changes"
+        : changedFiles.length > 0
+          ? "changes-ready"
+          : "idle";
+
+    if (workspaceRootPath && parseArtifactsFromMessage(response).length === 0) {
+      const repairPrompt = buildArtifactRepairPrompt(
+        delegation.task,
+        input.prompt,
+      );
+
+      const repairResponse = await sendMessageToAgent(
+        {
+          id: agent.id,
+          status: "thinking",
+          provider: agent.provider as ProviderId,
+          model: agent.model,
+          systemPrompt: extendSystemPromptWithProjectState(agent.systemPrompt, {
+            projectContext: project.context,
+            sharedMemory: project.sharedMemory,
+            isTeamLead: agent.id === project.teamLeadAgentId,
+            teamLeadName,
+          }),
+          apiKey: agentKey,
+        },
+        [{ role: "user", content: repairPrompt }],
+      );
+
+      await persistAgentResponse({
+        db,
+        projectId: project.id,
+        conversationId: input.conversationId,
+        agentId: agent.id,
+        targetAgentId: coordinator.id,
+        content: repairResponse,
+        metadata: "run-session-repair",
+      });
+
+      const repairArtifacts = parseArtifactsFromMessage(repairResponse);
+      if (repairArtifacts.length > 0) {
+        changedFiles = await writeArtifactsToSession(
+          sessionWorkspacePath,
+          repairResponse,
+        );
+        sessionStatus = changedFiles.length > 0 ? "changes-ready" : "no-changes";
+      } else {
+        sessionStatus = "no-changes";
+        await appendRunEvent(db, {
+          runId: input.runId,
+          agentId: agent.id,
+          sessionId: session.id,
+          type: "run.no-changes",
+          title: "No file artifacts returned",
+          content:
+            `${agent.name} replied, but no writable file blocks were returned after a repair pass.`,
+        });
+      }
+    }
 
     let latestChangedFile: string | null = null;
     for (const changedFile of changedFiles) {
@@ -435,13 +608,66 @@ async function executeRunLifecycle(
       });
     }
 
+    await db.agentTask.updateMany({
+      where: {
+        sessionId: session.id,
+        status: "in-progress",
+      },
+      data: {
+        status: sessionStatus === "no-changes" ? "no-changes" : "completed",
+        result:
+          sessionStatus === "no-changes"
+            ? "No file artifacts were produced."
+            : changedFiles.length > 0
+              ? "Coding changes were staged for review."
+              : "Coding task completed without file changes.",
+        completedAt: new Date(),
+      },
+    });
+
     await db.agentSession.update({
       where: { id: session.id },
       data: {
-        status: changedFiles.length > 0 ? "changes-ready" : "idle",
+        status: sessionStatus,
         lastChangedFile: latestChangedFile,
+        ...(sessionStatus === "idle" ? {} : { completedAt: new Date() }),
       },
     });
+    } catch (agentError) {
+      // Isolate the failure to this agent — mark session and task as failed,
+      // log a run event, and let the remaining agents continue.
+      const classified = classifyAIError(agentError, agent.provider ?? "unknown", agent.model ?? undefined);
+      const errMsg = `[${classified.type}] ${classified.message}`;
+
+      await appendRunEvent(db, {
+        runId: input.runId,
+        agentId: agent.id,
+        sessionId: session.id,
+        type: classified.type,
+        title: `${agent.name} failed: ${classified.type}`,
+        content: errMsg,
+        payload: { provider: classified.provider, model: classified.model, retryable: classified.retryable, statusCode: classified.statusCode },
+      });
+
+      await db.agentSession.update({
+        where: { id: session.id },
+        data: {
+          status: "idle",
+          lastError: errMsg.slice(0, 500),
+        },
+      });
+
+      await db.agentTask.updateMany({
+        where: { sessionId: session.id, status: "in-progress" },
+        data: {
+          status: "failed",
+          result: errMsg.slice(0, 500),
+          completedAt: new Date(),
+        },
+      });
+
+      console.warn(`[run] Agent ${agent.name} failed, continuing with other agents:`, classified.message);
+    }
   }
 
   const qaAgent =
@@ -453,6 +679,7 @@ async function executeRunLifecycle(
   });
 
   for (const session of codingSessions) {
+    if (!workspaceRootPath) continue; // Skip testing when no workspace
     const commands = await detectProjectCommands(session.workspacePath);
     for (const command of commands) {
       await appendRunEvent(db, {
@@ -543,6 +770,10 @@ async function executeRunLifecycle(
     input.conversationId,
     coordinator,
     coordinatorKey,
+    project.context ?? "",
+    project.sharedMemory ?? "",
+    coordinator.id === project.teamLeadAgentId,
+    teamLeadName,
   );
 
   for (const decision of decisions) {
@@ -574,10 +805,10 @@ async function executeRunLifecycle(
           content: decision.notes ?? `${session.agent.name}'s changes were approved.`,
         });
 
-        if (change.nextContent) {
+        if (change.nextContent && workspaceRootPath) {
           await promoteSessionFile(
             session.workspacePath,
-            workspace.rootPath,
+            workspaceRootPath,
             change.filePath,
           );
         }
@@ -672,6 +903,18 @@ async function executeRunLifecycle(
         ? `${rejectedCount} session(s) were routed back for revisions.`
         : "Approved changes were promoted into the integration workspace.",
   });
+
+  await settleRunTasks(db, input.runId, {
+    status: "completed",
+    result: rejectedCount > 0
+      ? "Run completed with follow-up work pending."
+      : "Run completed successfully.",
+  });
+
+  // Clean up session worktrees now that the run is finished
+  await cleanupRunWorktrees(db, input.runId).catch((e) =>
+    console.warn(`[cleanup] Post-run worktree cleanup failed:`, e),
+  );
 }
 
 async function handleRunFailure(
@@ -680,7 +923,8 @@ async function handleRunFailure(
   coordinatorId: string | null,
   error: unknown,
 ) {
-  const message = error instanceof Error ? error.message : "Unknown run error";
+  const classified = classifyAIError(error, "unknown");
+  const message = classified.message;
 
   await db.orchestrationRun.update({
     where: { id: runId },
@@ -695,10 +939,21 @@ async function handleRunFailure(
   await appendRunEvent(db, {
     runId,
     agentId: coordinatorId ?? undefined,
-    type: "run.error",
-    title: "Run failed",
+    type: classified.type,
+    title: `Run failed: ${classified.type}`,
     content: message,
+    payload: { provider: classified.provider, model: classified.model, retryable: classified.retryable, statusCode: classified.statusCode },
   });
+
+  await settleRunTasks(db, runId, {
+    status: "failed",
+    result: message,
+  });
+
+  // Clean up session worktrees even on failure
+  await cleanupRunWorktrees(db, runId).catch((e) =>
+    console.warn(`[cleanup] Post-failure worktree cleanup failed:`, e),
+  );
 }
 
 export async function getRunById(db: PrismaClient, runId: string) {
@@ -797,6 +1052,12 @@ export async function promoteFileChange(
       run: true,
     },
   });
+
+  if (fileChange.status !== "approved") {
+    throw new Error(
+      `Cannot promote file change with status "${fileChange.status}". It must be approved first.`,
+    );
+  }
 
   const workspace = await validateWorkspacePath(fileChange.project.folderPath);
   if (workspace.status !== "connected" || !workspace.rootPath) {
@@ -935,10 +1196,17 @@ export async function reassignRunTask(
   return updatedTask;
 }
 
-function selectInitialAgents(agents: AgentRecord[], initialAgentIds: string[]) {
+function selectInitialAgents(
+  agents: AgentRecord[],
+  initialAgentIds: string[],
+  requiredAgentIds: string[] = [],
+) {
   if (initialAgentIds.length === 0) return [...agents];
 
-  const selected = agents.filter((agent) => initialAgentIds.includes(agent.id));
+  const requiredIds = new Set(requiredAgentIds);
+  const selected = agents.filter(
+    (agent) => initialAgentIds.includes(agent.id) || requiredIds.has(agent.id),
+  );
   return selected.length > 0 ? selected : [...agents];
 }
 
@@ -946,22 +1214,30 @@ function buildPlanningPrompt(
   userPrompt: string,
   roster: Array<{ name: string; role: string }>,
   projectContext: string,
+  sharedMemory: string,
+  mode: "user" | "heartbeat",
 ) {
   return `You are the coordinator for a real coding run.
+
+Use the persistent conversation above as the active project thread. The newest user request in that thread is the one that triggered this run.
 
 PROJECT CONTEXT:
 ${projectContext || "No project context provided."}
 
+SHARED PROJECT MEMORY:
+${sharedMemory || "No shared memory recorded yet."}
+
 TEAM:
 ${roster.map((agent) => `- ${agent.name} (${agent.role})`).join("\n")}
 
-USER REQUEST:
+${mode === "heartbeat" ? "HEARTBEAT SNAPSHOT:" : "USER REQUEST:"}
 ${userPrompt}
 
 You must:
 1. Analyze the task
 2. Assign concrete work to the right agents
 3. If needed, spawn more agents using the coordinator directive JSON
+4. If there is no meaningful work to trigger right now, return an empty delegations array
 
 Respond with:
 - A concise plan
@@ -978,6 +1254,7 @@ If you need more agents, include the coordinator JSON block for newAgents/instru
 async function buildCodingPrompt(
   workspaceRoot: string,
   projectContext: string,
+  sharedMemory: string,
   originalPrompt: string,
   task: string,
 ) {
@@ -987,10 +1264,13 @@ async function buildCodingPrompt(
     ? `PACKAGE.JSON:\n${packageJson.slice(0, 3000)}`
     : "PACKAGE.JSON: unavailable";
 
-  return `You are working in a real codebase. You must edit files directly by returning full file contents in fenced code blocks.
+  return `You are working in a real codebase. Use the persistent conversation above for recent project context, then edit files directly by returning full file contents in fenced code blocks.
 
 PROJECT CONTEXT:
 ${projectContext || "No project context provided."}
+
+SHARED PROJECT MEMORY:
+${sharedMemory || "No shared memory recorded yet."}
 
 ORIGINAL USER REQUEST:
 ${originalPrompt}
@@ -1011,6 +1291,66 @@ Rules:
 - If you make no file changes, explain why in plain text`;
 }
 
+function buildSimplePrompt(
+  projectContext: string,
+  sharedMemory: string,
+  originalPrompt: string,
+  task: string,
+) {
+  return `You are an expert software agent. Use the persistent conversation above for recent project context.
+
+PROJECT CONTEXT:
+${projectContext || "No project context provided."}
+
+SHARED PROJECT MEMORY:
+${sharedMemory || "No shared memory recorded yet."}
+
+ORIGINAL USER REQUEST:
+${originalPrompt}
+
+YOUR TASK:
+${task}
+
+Rules:
+- Return concrete responses with code where applicable
+- Use fenced code blocks with file paths when writing code: \`\`\`tsx:src/app/page.tsx
+- Be specific and actionable`;
+}
+
+function buildArtifactRepairPrompt(task: string, originalPrompt: string) {
+  return `Your previous response did not contain any parseable file blocks.
+
+ORIGINAL USER REQUEST:
+${originalPrompt}
+
+YOUR TASK:
+${task}
+
+Respond in one of these two ways only:
+1. Return concrete fenced file blocks for the files that should be created or edited.
+2. Reply exactly NO_CHANGES if no files should be modified.
+
+Do not include logs, explanations, or planning text outside the fenced code blocks.`;
+}
+
+async function settleRunTasks(
+  db: PrismaClient,
+  runId: string,
+  input: { status: string; result: string },
+) {
+  await db.agentTask.updateMany({
+    where: {
+      runId,
+      status: "in-progress",
+    },
+    data: {
+      status: input.status,
+      result: input.result,
+      completedAt: new Date(),
+    },
+  });
+}
+
 async function reviewSessions(
   db: PrismaClient,
   runId: string,
@@ -1018,16 +1358,31 @@ async function reviewSessions(
   conversationId: string,
   coordinator: AgentRecord,
   coordinatorKey: string,
+  projectContext: string,
+  sharedMemory: string,
+  isTeamLead: boolean,
+  teamLeadName: string | null,
 ) {
   const run = await getRunById(db, runId);
+  const reviewConversationContext = await loadConversationPromptContext(
+    db,
+    conversationId,
+  );
   const reviewPayload = run.sessions
     .map((session) => {
-      const files = session.fileChanges.map((change) => change.filePath).join(", ") || "No files";
+      const files = session.fileChanges
+        .map((change) => {
+          const diffPreview = change.diffText
+            ? `\n    ${change.diffText.slice(0, 2000).split("\n").join("\n    ")}`
+            : "";
+          return `  - ${change.filePath} (${change.changeType})${diffPreview}`;
+        })
+        .join("\n") || "  No files";
       const tests = session.testExecutions
         .map((test) => `${test.command}: ${test.status}`)
         .join("; ") || "No tests";
 
-      return `- ${session.agent.name} (${session.agent.role})\n  Files: ${files}\n  Tests: ${tests}`;
+      return `- ${session.agent.name} (${session.agent.role})\n  Files:\n${files}\n  Tests: ${tests}`;
     })
     .join("\n");
 
@@ -1050,10 +1405,21 @@ Reply with a \`\`\`json block:
       status: "thinking",
       provider: coordinator.provider as ProviderId,
       model: coordinator.model,
-      systemPrompt: coordinator.systemPrompt,
+      systemPrompt: extendSystemPromptWithProjectState(coordinator.systemPrompt, {
+        projectContext,
+        sharedMemory,
+        isTeamLead,
+        teamLeadName,
+      }),
       apiKey: coordinatorKey,
     },
-    [{ role: "user", content: reviewPrompt }],
+    [
+      ...buildConversationPromptMessages(
+        reviewConversationContext,
+        coordinator.id,
+      ),
+      { role: "user", content: reviewPrompt },
+    ],
   );
 
   await persistAgentResponse({
@@ -1090,13 +1456,18 @@ function parseDelegations(
   response: string,
   fallbackAgents: AgentRecord[],
   userPrompt: string,
+  options?: { fallbackToAll?: boolean },
 ) {
   const parsed = parseJsonBlock(response) as {
     delegations?: Array<{ agentName: string; task: string }>;
   } | null;
 
-  if (parsed?.delegations && parsed.delegations.length > 0) {
+  if (parsed?.delegations) {
     return parsed.delegations;
+  }
+
+  if (options?.fallbackToAll === false) {
+    return [];
   }
 
   return fallbackAgents.map((agent) => ({

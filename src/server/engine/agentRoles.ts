@@ -206,6 +206,52 @@ export function getAgentRole(role: string): AgentRoleTemplate | undefined {
 export function generateSystemPrompt(
   roleTemplate: string,
   projectContext: string,
+  sharedMemory?: string,
 ): string {
-  return roleTemplate.replace("{{PROJECT_CONTEXT}}", projectContext || "No project context provided yet.");
+  const prompt = roleTemplate.replace(
+    "{{PROJECT_CONTEXT}}",
+    projectContext || "No project context provided yet.",
+  );
+
+  if (!sharedMemory?.trim()) {
+    return prompt;
+  }
+
+  return `${prompt}\n\nShared Project Memory:\n${sharedMemory.trim()}`;
+}
+
+export function extendSystemPromptWithProjectState(
+  systemPrompt: string,
+  input: {
+    projectContext?: string | null;
+    sharedMemory?: string | null;
+    isTeamLead?: boolean;
+    teamLeadName?: string | null;
+  },
+): string {
+  const sections: string[] = [];
+
+  if (input.isTeamLead) {
+    sections.push(
+      "TEAM LEAD MODE:\nYou are the designated team lead for this project. Drive execution forward, delegate using exact teammate names, and keep the team aligned on the next highest-value work.",
+    );
+  } else if (input.teamLeadName) {
+    sections.push(
+      `TEAM LEAD:\n${input.teamLeadName} is the designated team lead for this project. Coordinate handoffs clearly so the shared plan stays aligned.`,
+    );
+  }
+
+  if (input.projectContext?.trim()) {
+    sections.push(`CURRENT PROJECT CONTEXT:\n${input.projectContext.trim()}`);
+  }
+
+  if (input.sharedMemory?.trim()) {
+    sections.push(`SHARED PROJECT MEMORY:\n${input.sharedMemory.trim()}`);
+  }
+
+  if (sections.length === 0) {
+    return systemPrompt;
+  }
+
+  return `${systemPrompt}\n\n=== LIVE PROJECT BRIEF ===\n${sections.join("\n\n")}`;
 }

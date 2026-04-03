@@ -40,10 +40,11 @@ export const agentRouter = createTRPCRouter({
       });
 
       const systemPrompt =
-        input.systemPrompt ??
+        input.systemPrompt?.trim() ||
         generateSystemPrompt(
           roleTemplate?.systemPromptTemplate ?? "You are a helpful AI assistant.",
           project.context ?? "",
+          project.sharedMemory ?? "",
         );
 
       return ctx.db.agent.create({
@@ -94,6 +95,7 @@ export const agentRouter = createTRPCRouter({
             systemPrompt: generateSystemPrompt(
               roleTemplate?.systemPromptTemplate ?? "You are a helpful AI assistant.",
               project.context ?? "",
+              project.sharedMemory ?? "",
             ),
             color: agentInput.color ?? roleTemplate?.defaultColor ?? "#6366f1",
             positionX: 100 + (i % 3) * 250,

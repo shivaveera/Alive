@@ -73,6 +73,7 @@ export async function persistAgentResponse({
       agent.provider,
       agent.model,
       project.context ?? "",
+      project.sharedMemory ?? "",
     );
   }
 

@@ -3,7 +3,6 @@ import { AnthropicProvider } from "./anthropic";
 import { OpenAIProvider } from "./openai";
 import { GeminiProvider } from "./gemini";
 import { DeepSeekProvider } from "./deepseek";
-import { KimiProvider } from "./kimi";
 import { MistralProvider } from "./mistral";
 import { DashScopeProvider } from "./dashscope";
 
@@ -27,11 +26,6 @@ export const PROVIDER_CONFIGS = {
     name: "DeepSeek",
     description: "DeepSeek V3, R1 reasoning model",
     factory: (key: string) => new DeepSeekProvider(key),
-  },
-  kimi: {
-    name: "Moonshot Kimi",
-    description: "Kimi models with large context windows",
-    factory: (key: string) => new KimiProvider(key),
   },
   mistral: {
     name: "Mistral AI",
@@ -60,6 +54,15 @@ export function getProvider(providerId: ProviderId, apiKey: string): AIProvider 
   const provider = config.factory(apiKey);
   providerCache.set(cacheKey, provider);
   return provider;
+}
+
+/** Clear cached provider instances for a given provider (e.g. after key rotation). */
+export function clearProviderCache(providerId: string): void {
+  for (const key of providerCache.keys()) {
+    if (key.startsWith(`${providerId}:`)) {
+      providerCache.delete(key);
+    }
+  }
 }
 
 export function getAllModels(): ModelInfo[] {

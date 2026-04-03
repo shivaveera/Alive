@@ -1,4 +1,5 @@
 import type { PrismaClient } from "../../../generated/prisma";
+import { extendSystemPromptWithProjectState } from "./agentRoles";
 import { sendMessageToAgent } from "./orchestrator";
 import type { ProviderId } from "../providers/registry";
 import { persistAgentResponse } from "./postProcess";
@@ -59,6 +60,15 @@ export async function runAutonomousBuild(
     select: { projectId: true },
   });
   const projectId = conversation.projectId;
+  const project = await db.project.findUniqueOrThrow({
+    where: { id: projectId },
+    select: {
+      context: true,
+      sharedMemory: true,
+      teamLeadAgentId: true,
+      teamLead: { select: { name: true } },
+    },
+  });
   const leadKey = apiKeys[leadAgent.provider];
   if (!leadKey) throw new Error(`No API key for lead agent provider: ${leadAgent.provider}`);
 
@@ -192,7 +202,18 @@ Respond with:
 \`\`\``;
 
     const sprintPlan = await sendMessageToAgent(
-      agentState(leadAgent, leadKey),
+      agentState(
+        {
+          ...leadAgent,
+          systemPrompt: extendSystemPromptWithProjectState(leadAgent.systemPrompt, {
+            projectContext: project.context,
+            sharedMemory: project.sharedMemory,
+            isTeamLead: leadAgent.id === project.teamLeadAgentId,
+            teamLeadName: project.teamLead?.name ?? null,
+          }),
+        },
+        leadKey,
+      ),
       [{ role: "user", content: sprintPrompt }],
     );
 
@@ -262,7 +283,18 @@ IMPORTANT RULES:
 - Be thorough — this runs autonomously, so produce complete, working code.`;
 
         const response = await sendMessageToAgent(
-          agentState(agent, agentKey),
+          agentState(
+            {
+              ...agent,
+              systemPrompt: extendSystemPromptWithProjectState(agent.systemPrompt, {
+                projectContext: project.context,
+                sharedMemory: project.sharedMemory,
+                isTeamLead: agent.id === project.teamLeadAgentId,
+                teamLeadName: project.teamLead?.name ?? null,
+              }),
+            },
+            agentKey,
+          ),
           [{ role: "user", content: taskPrompt }],
         );
 
@@ -319,7 +351,18 @@ Write a brief sprint review (3-5 sentences):
 Keep it concise — the next sprint plan will follow.`;
 
     const review = await sendMessageToAgent(
-      agentState(leadAgent, leadKey),
+      agentState(
+        {
+          ...leadAgent,
+          systemPrompt: extendSystemPromptWithProjectState(leadAgent.systemPrompt, {
+            projectContext: project.context,
+            sharedMemory: project.sharedMemory,
+            isTeamLead: leadAgent.id === project.teamLeadAgentId,
+            teamLeadName: project.teamLead?.name ?? null,
+          }),
+        },
+        leadKey,
+      ),
       [{ role: "user", content: reviewPrompt }],
     );
 

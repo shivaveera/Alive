@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
 import {
+  browseWorkspaceDirectories,
   getProjectWorkspace,
+  listWorkspaceFolder,
+  readWorkspaceFolder,
   listWorkspaceTree,
   readWorkspaceFile,
   syncProjectWorkspaceStatus,
@@ -26,7 +29,32 @@ export const workspaceRouter = createTRPCRouter({
       return syncProjectWorkspaceStatus(ctx.db, input.projectId, input.folderPath);
     }),
 
+  browseDirectories: publicProcedure
+    .input(z.object({ path: z.string().optional() }))
+    .query(async ({ input }) => {
+      return browseWorkspaceDirectories(input.path);
+    }),
+
   tree: publicProcedure
+    .input(
+      z.object({
+        projectId: z.string(),
+        path: z.string().default(""),
+        depth: z.number().int().min(0).max(6).default(3),
+        sessionId: z.string().optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const workspace = await getProjectWorkspace(
+        ctx.db,
+        input.projectId,
+        input.sessionId,
+      );
+
+      return listWorkspaceTree(workspace.rootPath, input.path, input.depth);
+    }),
+
+  listFolder: publicProcedure
     .input(
       z.object({
         projectId: z.string(),
@@ -41,7 +69,7 @@ export const workspaceRouter = createTRPCRouter({
         input.sessionId,
       );
 
-      return listWorkspaceTree(workspace.rootPath, input.path);
+      return listWorkspaceFolder(workspace.rootPath, input.path);
     }),
 
   readFile: publicProcedure
@@ -65,5 +93,34 @@ export const workspaceRouter = createTRPCRouter({
         path: input.path,
         content,
       };
+    }),
+
+  readFolder: publicProcedure
+    .input(
+      z.object({
+        projectId: z.string(),
+        path: z.string().default(""),
+        paths: z.array(z.string()).optional(),
+        cursor: z.string().optional(),
+        limit: z.number().int().min(1).max(40).optional(),
+        includeContent: z.boolean().optional(),
+        sessionId: z.string().optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      const workspace = await getProjectWorkspace(
+        ctx.db,
+        input.projectId,
+        input.sessionId,
+      );
+
+      const files = await readWorkspaceFolder(workspace.rootPath, input.path, {
+        paths: input.paths,
+        cursor: input.cursor,
+        limit: input.limit,
+        includeContent: input.includeContent,
+      });
+
+      return files;
     }),
 });

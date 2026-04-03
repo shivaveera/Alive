@@ -1,17 +1,52 @@
 import { Link, useLocation, useParams } from "react-router-dom";
+import { useState, useMemo } from "react";
 import {
-  LayoutDashboard,
   Plus,
   Settings,
   Sparkles,
   Bot,
   FolderOpen,
-  Activity,
 } from "lucide-react";
+import { PixelAgentOffice } from "@/components/pixel-office";
+import type { AgentVisualState } from "@/components/pixel-office";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useQuery } from "@tanstack/react-query";
-import { trpcQuery } from "@/lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { trpcQuery, trpcMutation } from "@/lib/api";
+import { Loader2 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { useToast } from "@/hooks/use-toast";
+
+const PROVIDERS = ["anthropic", "openai", "gemini", "deepseek", "mistral", "dashscope"] as const;
+
+type AgentForm = {
+  name: string;
+  role: string;
+  provider: string;
+  model: string;
+};
+
+const defaultForm: AgentForm = {
+  name: "",
+  role: "",
+  provider: "anthropic",
+  model: "",
+};
 
 export function AppSidebar() {
   const location = useLocation();
@@ -19,6 +54,29 @@ export function AppSidebar() {
   const isActive = (path: string) => location.pathname === path;
   const isProjectActive = (id: string) =>
     location.pathname === `/project/${id}`;
+
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+
+  const [addAgentOpen, setAddAgentOpen] = useState(false);
+  const [editAgentOpen, setEditAgentOpen] = useState(false);
+  const [editingAgent, setEditingAgent] = useState<{ id: string } & AgentForm | null>(null);
+  const [form, setForm] = useState<AgentForm>(defaultForm);
+  const [submitting, setSubmitting] = useState(false);
+
+  const { data: availableModels = [], isLoading: modelsLoading } = useQuery({
+    queryKey: ['models-by-provider', form.provider],
+    queryFn: () => trpcQuery('provider.modelsByProvider', { provider: form.provider }),
+    enabled: !!form.provider && addAgentOpen,
+    staleTime: 60000,
+  });
+
+  const { data: editAvailableModels = [], isLoading: editModelsLoading } = useQuery({
+    queryKey: ['models-by-provider', editingAgent?.provider],
+    queryFn: () => trpcQuery('provider.modelsByProvider', { provider: editingAgent!.provider }),
+    enabled: !!editingAgent?.provider && editAgentOpen,
+    staleTime: 60000,
+  });
 
   const { data: rawProjects = [] } = useQuery({
     queryKey: ['projects'],
@@ -29,15 +87,103 @@ export function AppSidebar() {
     name: p.name,
     description: p.description ?? '',
     agentCount: p.agents?.length ?? 0,
-    isRunning: false,
+    isRunning: (p.runs ?? []).some((r: any) => r.status === 'running'),
     lastRun: p.updatedAt ? new Date(p.updatedAt).toLocaleDateString() : undefined,
     workspace: p.folderPath ?? undefined,
     agents: (p.agents ?? []).map((a: any) => ({
-      name: a.name, role: a.role, task: 'Ready', status: 'idle' as const, isLead: false,
+      id: a.id,
+      name: a.name,
+      role: a.role,
+      task: a.status === 'idle' ? 'Ready' : a.status,
+      status: a.status as string,
+      isLead: a.id === p.teamLeadAgentId || (!p.teamLeadAgentId && a.role === 'senior-dev'),
     })),
   }));
 
   const activeProject = projects.find((p) => p.id === activeProjectId);
+
+  const handleOpenAddAgent = () => {
+    setForm({ ...defaultForm });
+    setAddAgentOpen(true);
+  };
+
+  const handleAddAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProjectId) return;
+    if (!form.name.trim() || !form.role.trim()) {
+      toast({ title: "Name and Role are required.", variant: "destructive" });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await trpcMutation('agent.create', {
+        projectId: activeProjectId,
+        name: form.name.trim(),
+        role: form.role.trim(),
+        provider: form.provider,
+        model: form.model.trim(),
+        systemPrompt: '',
+        color: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
+      });
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      setAddAgentOpen(false);
+      toast({ title: "Agent added." });
+    } catch (err: any) {
+      toast({ title: "Failed to add agent.", description: err?.message, variant: "destructive" });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteAgent = async (agentId: string) => {
+    if (!confirm('Delete this agent?')) return;
+    try {
+      await trpcMutation('agent.delete', { id: agentId });
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+    } catch (err: any) {
+      toast({ title: "Failed to delete agent.", description: err?.message, variant: "destructive" });
+    }
+  };
+
+  const handleOpenEditAgent = (agent: { id: string; name: string; role: string; status: string }) => {
+    // Find full agent data from the active project's raw data
+    const raw = (rawProjects as any[])
+      .flatMap((p: any) => p.agents ?? [])
+      .find((a: any) => a.id === agent.id);
+    setEditingAgent({
+      id: agent.id,
+      name: raw?.name ?? agent.name,
+      role: raw?.role ?? agent.role,
+      provider: raw?.provider ?? 'anthropic',
+      model: raw?.model ?? '',
+    });
+    setEditAgentOpen(true);
+  };
+
+  const handleEditAgent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAgent) return;
+    if (!editingAgent.name.trim() || !editingAgent.role.trim()) {
+      toast({ title: "Name and Role are required.", variant: "destructive" });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await trpcMutation('agent.update', {
+        id: editingAgent.id,
+        name: editingAgent.name.trim(),
+        provider: editingAgent.provider,
+        model: editingAgent.model.trim(),
+      });
+      queryClient.invalidateQueries({ queryKey: ['projects'] });
+      setEditAgentOpen(false);
+      toast({ title: "Agent updated." });
+    } catch (err: any) {
+      toast({ title: "Failed to update agent.", description: err?.message, variant: "destructive" });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <aside className="fixed left-0 top-0 bottom-0 w-[260px] bg-sidebar border-r border-sidebar-border flex flex-col z-40">
@@ -82,63 +228,45 @@ export function AppSidebar() {
             >
               <FolderOpen className="w-4 h-4 shrink-0 opacity-60" />
               <span className="truncate">{project.name}</span>
+              {project.agentCount > 0 && (
+                <span className="ml-auto shrink-0 text-[10px] font-medium tabular-nums px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">
+                  {project.agentCount}
+                </span>
+              )}
               {project.isRunning && (
-                <div className="ml-auto w-1.5 h-1.5 rounded-full bg-success animate-pulse-subtle" />
+                <div className="w-1.5 h-1.5 rounded-full bg-success animate-pulse-subtle shrink-0" />
               )}
             </Link>
           ))}
         </nav>
       </div>
 
-      {/* Project context when active */}
-      {activeProject && (
-        <div className="px-3 py-3 border-t border-sidebar-border space-y-3">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-muted-foreground">Status</span>
-              <span className={cn(
-                "font-medium",
-                activeProject.isRunning ? "text-success" : "text-muted-foreground"
-              )}>
-                {activeProject.isRunning ? "Running" : "Idle"}
-              </span>
-            </div>
-            {activeProject.lastRun && (
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-muted-foreground">Last run</span>
-                <span className="text-foreground">{activeProject.lastRun}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Agent list */}
-          <div>
+      {/* Pixel Agent Office - fills remaining space */}
+      {activeProject && activeProject.agents.length > 0 && (
+        <div className="flex-1 min-h-0 border-t border-sidebar-border flex flex-col">
+          <div className="flex items-center justify-between px-3 py-2">
             <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               Agents ({activeProject.agents.length})
             </span>
-            <div className="mt-1.5 space-y-1">
-              {activeProject.agents.map((agent) => (
-                <div key={agent.name} className="flex items-start gap-2 py-1">
-                  <div className={cn(
-                    "w-1.5 h-1.5 rounded-full mt-1.5 shrink-0",
-                    agent.status === "active" ? "bg-success" :
-                    agent.status === "waiting" ? "bg-warning" : "bg-muted-foreground/40"
-                  )} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-medium text-foreground">{agent.name}</span>
-                      {agent.isLead && (
-                        <span className="text-[9px] font-semibold uppercase tracking-wide px-1 py-px rounded bg-primary/15 text-primary">
-                          Lead
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-muted-foreground truncate">{agent.task}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <button
+              onClick={handleOpenAddAgent}
+              className="flex items-center justify-center w-4 h-4 rounded text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors"
+              title="Add agent"
+              type="button"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
           </div>
+          <PixelAgentOffice
+            agents={activeProject.agents.map((a): AgentVisualState => ({
+              id: a.id,
+              name: a.name,
+              role: a.role,
+              status: (a.status === 'active' ? 'writing' : a.status === 'idle' || a.status === 'Ready' ? 'idle' : a.status) as AgentVisualState['status'],
+            }))}
+            className="flex-1 min-h-0"
+            zoom={3}
+          />
         </div>
       )}
 
@@ -169,6 +297,187 @@ export function AppSidebar() {
           Settings
         </Link>
       </div>
+
+      {/* Add Agent Dialog */}
+      <Dialog open={addAgentOpen} onOpenChange={setAddAgentOpen}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>Add Agent</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleAddAgent} className="space-y-4 pt-1">
+            <div className="space-y-1.5">
+              <Label htmlFor="agent-name">Name <span className="text-destructive">*</span></Label>
+              <Input
+                id="agent-name"
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                placeholder="Alice"
+                required
+                autoFocus
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="agent-role">Role <span className="text-destructive">*</span></Label>
+              <Input
+                id="agent-role"
+                value={form.role}
+                onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))}
+                placeholder="Backend Engineer"
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="agent-provider">Provider</Label>
+              <Select
+                value={form.provider}
+                onValueChange={(v) => setForm((f) => ({ ...f, provider: v, model: '' }))}
+              >
+                <SelectTrigger id="agent-provider">
+                  <SelectValue placeholder="Select provider" />
+                </SelectTrigger>
+                <SelectContent>
+                  {PROVIDERS.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p === 'dashscope' ? 'DashScope (Qwen/GLM/Kimi/MiniMax)' : p.charAt(0).toUpperCase() + p.slice(1)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="agent-model">Model</Label>
+              {modelsLoading ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading models…
+                </div>
+              ) : (availableModels as any[]).length > 0 ? (
+                <Select
+                  value={form.model}
+                  onValueChange={(v) => setForm((f) => ({ ...f, model: v }))}
+                >
+                  <SelectTrigger id="agent-model">
+                    <SelectValue placeholder="Select model" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(availableModels as any[]).map((m: any) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id="agent-model"
+                  value={form.model}
+                  onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+                  placeholder="model-id"
+                />
+              )}
+            </div>
+            <DialogFooter className="pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setAddAgentOpen(false)}
+                disabled={submitting}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? "Adding…" : "Add Agent"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+      {/* Edit Agent Dialog */}
+      <Dialog open={editAgentOpen} onOpenChange={setEditAgentOpen}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>Edit Agent</DialogTitle>
+          </DialogHeader>
+          {editingAgent && (
+            <form onSubmit={handleEditAgent} className="space-y-4 pt-1">
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-agent-name">Name <span className="text-destructive">*</span></Label>
+                <Input
+                  id="edit-agent-name"
+                  value={editingAgent.name}
+                  onChange={(e) => setEditingAgent((a) => a ? { ...a, name: e.target.value } : a)}
+                  placeholder="Alice"
+                  required
+                  autoFocus
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-agent-provider">Provider</Label>
+                <Select
+                  value={editingAgent.provider}
+                  onValueChange={(v) => setEditingAgent((a) => a ? { ...a, provider: v, model: '' } : a)}
+                >
+                  <SelectTrigger id="edit-agent-provider">
+                    <SelectValue placeholder="Select provider" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PROVIDERS.map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {p === 'dashscope' ? 'DashScope (Qwen/GLM/Kimi/MiniMax)' : p.charAt(0).toUpperCase() + p.slice(1)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-agent-model">Model</Label>
+                {editModelsLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground py-2">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Loading models…
+                  </div>
+                ) : (editAvailableModels as any[]).length > 0 ? (
+                  <Select
+                    value={editingAgent.model}
+                    onValueChange={(v) => setEditingAgent((a) => a ? { ...a, model: v } : a)}
+                  >
+                    <SelectTrigger id="edit-agent-model">
+                      <SelectValue placeholder="Select model" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(editAvailableModels as any[]).map((m: any) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id="edit-agent-model"
+                    value={editingAgent.model}
+                    onChange={(e) => setEditingAgent((a) => a ? { ...a, model: e.target.value } : a)}
+                    placeholder="model-id"
+                  />
+                )}
+              </div>
+              <DialogFooter className="pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setEditAgentOpen(false)}
+                  disabled={submitting}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={submitting}>
+                  {submitting ? "Saving…" : "Save Changes"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 }

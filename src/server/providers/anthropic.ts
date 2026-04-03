@@ -4,11 +4,16 @@ import {
   type ChatMessage,
   type ModelInfo,
   type SendMessageOptions,
+  type SendMessageWithToolsOptions,
   type StreamChunk,
+  type ToolCall,
+  type ToolCallableProvider,
+  type ToolCallResponse,
   ProviderError,
+  toolParamsToJsonSchema,
 } from "./base";
 
-export class AnthropicProvider implements AIProvider {
+export class AnthropicProvider implements ToolCallableProvider {
   name = "Anthropic";
   id = "anthropic";
   private client: Anthropic;
@@ -65,6 +70,76 @@ export class AnthropicProvider implements AIProvider {
       yield { type: "done", content: "" };
     } catch (e) {
       yield { type: "error", content: (e as Error).message };
+    }
+  }
+
+  async sendMessageWithTools(
+    options: SendMessageWithToolsOptions,
+  ): Promise<ToolCallResponse> {
+    const systemPrompt = options.systemPrompt ?? "";
+
+    // Build messages, converting tool results to Anthropic format
+    const messages: Anthropic.MessageParam[] = [];
+    for (const m of options.messages.filter((m) => m.role !== "system")) {
+      messages.push({
+        role: m.role as "user" | "assistant",
+        content: m.content,
+      });
+    }
+
+    // If we have tool results, append them as a user message with tool_result blocks
+    if (options.toolResults?.length) {
+      messages.push({
+        role: "user",
+        content: options.toolResults.map((tr) => ({
+          type: "tool_result" as const,
+          tool_use_id: tr.toolCallId,
+          content: tr.content,
+          is_error: tr.isError,
+        })),
+      });
+    }
+
+    // Convert tool definitions to Anthropic format
+    const tools: Anthropic.Tool[] = (options.tools ?? []).map((t) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: toolParamsToJsonSchema(t.parameters) as Anthropic.Tool.InputSchema,
+    }));
+
+    try {
+      const response = await this.client.messages.create({
+        model: options.model,
+        max_tokens: options.maxTokens ?? 4096,
+        temperature: options.temperature,
+        system: systemPrompt,
+        messages,
+        ...(tools.length > 0 ? { tools } : {}),
+      });
+
+      // Extract text and tool calls from response
+      let text = "";
+      const toolCalls: ToolCall[] = [];
+
+      for (const block of response.content) {
+        if (block.type === "text") {
+          text += block.text;
+        } else if (block.type === "tool_use") {
+          toolCalls.push({
+            id: block.id,
+            name: block.name,
+            arguments: (block.input as Record<string, unknown>) ?? {},
+          });
+        }
+      }
+
+      return {
+        text,
+        toolCalls,
+        stopReason: response.stop_reason === "tool_use" ? "tool_use" : "end_turn",
+      };
+    } catch (e) {
+      throw new ProviderError("anthropic", (e as Error).message);
     }
   }
 

@@ -19,7 +19,7 @@ export interface Project {
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "agent";
+  role: "user" | "agent" | "system";
   agentName?: string;
   content: string;
   timestamp: string;

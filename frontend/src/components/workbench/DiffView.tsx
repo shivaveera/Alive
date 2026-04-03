@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { DiffFile } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import { Check, Clock, ArrowUpRight } from "lucide-react";
@@ -14,10 +15,12 @@ const statusConfig = {
 
 interface DiffViewProps {
   diffs: DiffFile[];
+  runId?: string;
 }
 
-export function DiffView({ diffs }: DiffViewProps) {
+export function DiffView({ diffs, runId }: DiffViewProps) {
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [approvingIds, setApprovingIds] = useState<Set<string>>(new Set());
 
   const handleApprove = async (fileChangeId: string) => {
@@ -25,6 +28,11 @@ export function DiffView({ diffs }: DiffViewProps) {
     setApprovingIds(prev => new Set([...prev, fileChangeId]));
     try {
       await trpcMutation('run.approveChange', { fileChangeId });
+      // Immediately refresh file changes so the UI updates
+      if (runId) {
+        await queryClient.invalidateQueries({ queryKey: ['fileChanges', runId] });
+        await queryClient.invalidateQueries({ queryKey: ['runEvents', runId] });
+      }
       toast({ title: 'Change approved' });
     } catch (e: any) {
       toast({ title: 'Approve failed', description: e.message, variant: 'destructive' });
@@ -35,6 +43,11 @@ export function DiffView({ diffs }: DiffViewProps) {
 
   return (
     <div className="h-full overflow-y-auto scrollbar-thin px-6 py-6 space-y-6">
+      {diffs.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border bg-card/30 px-6 py-12 text-center text-sm text-muted-foreground">
+          No agent-generated file changes were recorded for this run yet.
+        </div>
+      ) : null}
       {diffs.map((file) => {
         const status = statusConfig[file.status];
         return (

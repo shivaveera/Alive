@@ -1,7 +1,10 @@
 import type { PrismaClient } from "../../../generated/prisma";
+import { extendSystemPromptWithProjectState } from "./agentRoles";
 import { getProvider, type ProviderId } from "../providers/registry";
-import type { ChatMessage } from "../providers/base";
+import type { ChatMessage, ToolDefinition, ToolResult } from "../providers/base";
+import { isToolCallableProvider, classifyAIError } from "../providers/base";
 import { persistAgentResponse, touchConversation } from "./postProcess";
+import { createDefaultToolRegistry, type ToolExecutionContext } from "./tools";
 
 export type AgentStatus = "idle" | "thinking" | "responding" | "waiting" | "error";
 
@@ -38,6 +41,81 @@ export async function* streamMessageToAgent(
   });
 }
 
+const MAX_TOOL_ITERATIONS = 10;
+
+/**
+ * Send a message to an agent with tool-calling support.
+ * If the provider supports tools (Anthropic, OpenAI), enters a tool execution loop.
+ * Otherwise, falls back to plain sendMessage().
+ *
+ * Returns the final text response after all tool calls are resolved.
+ * Also returns a log of all tool invocations for event tracking.
+ */
+export async function sendMessageToAgentWithTools(
+  agent: AgentState,
+  messages: ChatMessage[],
+  toolDefs: ToolDefinition[],
+  ctx: ToolExecutionContext,
+): Promise<{ text: string; toolLog: Array<{ name: string; args: Record<string, unknown>; result: string; duration: number; isError: boolean }> }> {
+  const provider = getProvider(agent.provider, agent.apiKey);
+
+  if (!isToolCallableProvider(provider) || toolDefs.length === 0) {
+    const text = await provider.sendMessage({
+      messages,
+      model: agent.model,
+      systemPrompt: agent.systemPrompt,
+    });
+    return { text, toolLog: [] };
+  }
+
+  const registry = createDefaultToolRegistry();
+  const toolLog: Array<{ name: string; args: Record<string, unknown>; result: string; duration: number; isError: boolean }> = [];
+  let allText = "";
+  let toolResults: ToolResult[] | undefined;
+
+  for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
+    const response = await provider.sendMessageWithTools({
+      messages,
+      model: agent.model,
+      systemPrompt: agent.systemPrompt,
+      tools: toolDefs,
+      toolResults,
+    });
+
+    allText += response.text;
+
+    if (response.stopReason === "end_turn" || response.toolCalls.length === 0) {
+      break;
+    }
+
+    // Execute each tool call
+    const results: ToolResult[] = [];
+    for (const tc of response.toolCalls) {
+      const start = Date.now();
+      const result = await registry.execute(tc.id, tc.name, tc.arguments, ctx);
+      const duration = Date.now() - start;
+
+      toolLog.push({
+        name: tc.name,
+        args: tc.arguments,
+        result: result.content.slice(0, 500),
+        duration,
+        isError: result.isError ?? false,
+      });
+
+      results.push(result);
+    }
+
+    toolResults = results;
+
+    // For the next iteration, we need to add the assistant's tool-use response
+    // and the tool results to the message history. The provider handles this
+    // internally via toolResults, so we just continue the loop.
+  }
+
+  return { text: allText, toolLog };
+}
+
 function agentState(
   agent: { id: string; provider: string; model: string; systemPrompt: string },
   apiKey: string,
@@ -71,6 +149,15 @@ export async function runTeamDelegation(
 }> {
   const lead = await db.agent.findUniqueOrThrow({ where: { id: leadAgentId } });
   const teamAgents = await db.agent.findMany({ where: { id: { in: teamAgentIds } } });
+  const project = await db.project.findUniqueOrThrow({
+    where: { id: lead.projectId },
+    select: {
+      context: true,
+      sharedMemory: true,
+      teamLeadAgentId: true,
+      teamLead: { select: { name: true } },
+    },
+  });
   const results: Array<{ agentId: string; agentName: string; content: string; phase: string }> = [];
 
   const leadKey = apiKeys[lead.provider];
@@ -124,7 +211,18 @@ THEN: A JSON block (wrapped in \`\`\`json ... \`\`\`) with this structure:
 Be specific in each task. Tell each agent exactly what they need to produce.`;
 
   const leadAnalysis = await sendMessageToAgent(
-    agentState(lead, leadKey),
+    agentState(
+      {
+        ...lead,
+        systemPrompt: extendSystemPromptWithProjectState(lead.systemPrompt, {
+          projectContext: project.context,
+          sharedMemory: project.sharedMemory,
+          isTeamLead: lead.id === project.teamLeadAgentId,
+          teamLeadName: project.teamLead?.name ?? null,
+        }),
+      },
+      leadKey,
+    ),
     [{ role: "user", content: planPrompt }],
   );
 
@@ -180,7 +278,18 @@ Complete your task thoroughly. Be specific and produce concrete output (code, de
 Address your response back to the team.`;
 
       const response = await sendMessageToAgent(
-        agentState(agent, agentKey),
+        agentState(
+          {
+            ...agent,
+            systemPrompt: extendSystemPromptWithProjectState(agent.systemPrompt, {
+              projectContext: project.context,
+              sharedMemory: project.sharedMemory,
+              isTeamLead: agent.id === project.teamLeadAgentId,
+              teamLeadName: project.teamLead?.name ?? null,
+            }),
+          },
+          agentKey,
+        ),
         [{ role: "user", content: taskPrompt }],
       );
 
@@ -196,7 +305,8 @@ Address your response back to the team.`;
 
       results.push({ agentId: agent.id, agentName: agent.name, content: response, phase: "delegation" });
     } catch (e) {
-      const errMsg = `Error executing task: ${(e as Error).message}`;
+      const classified = classifyAIError(e, agent.provider ?? "unknown", agent.model ?? undefined);
+      const errMsg = `[${classified.type}] ${classified.message}`;
       await persistAgentResponse({
         db,
         projectId: agent.projectId,
@@ -206,6 +316,19 @@ Address your response back to the team.`;
         content: errMsg,
         metadata: "delegation",
       });
+      // Emit structured error event if we have a runId in context
+      try {
+        await db.runEvent.create({
+          data: {
+            runId: conversationId, // best-effort: use conversationId as fallback
+            type: classified.type,
+            title: `${agent.name}: ${classified.type}`,
+            content: classified.message,
+            agentId: agent.id,
+            payload: JSON.stringify({ provider: classified.provider, model: classified.model, retryable: classified.retryable, statusCode: classified.statusCode }),
+          },
+        });
+      } catch { /* ignore if runEvent table doesn't have this run */ }
       results.push({ agentId: agent.id, agentName: agent.name, content: errMsg, phase: "delegation" });
     } finally {
       await db.agent.update({ where: { id: agent.id }, data: { status: "idle" } });
@@ -237,7 +360,18 @@ Now produce a final summary that:
 Be concise but thorough. This is the final deliverable to the user.`;
 
   const summary = await sendMessageToAgent(
-    agentState(lead, leadKey),
+    agentState(
+      {
+        ...lead,
+        systemPrompt: extendSystemPromptWithProjectState(lead.systemPrompt, {
+          projectContext: project.context,
+          sharedMemory: project.sharedMemory,
+          isTeamLead: lead.id === project.teamLeadAgentId,
+          teamLeadName: project.teamLead?.name ?? null,
+        }),
+      },
+      leadKey,
+    ),
     [{ role: "user", content: summaryPrompt }],
   );
 
@@ -266,6 +400,15 @@ export async function runInterAgentConversation(
 ): Promise<{ messages: Array<{ agentId: string; content: string }> }> {
   const initiator = await db.agent.findUniqueOrThrow({ where: { id: initiatorAgentId } });
   const target = await db.agent.findUniqueOrThrow({ where: { id: targetAgentId } });
+  const project = await db.project.findUniqueOrThrow({
+    where: { id: initiator.projectId },
+    select: {
+      context: true,
+      sharedMemory: true,
+      teamLeadAgentId: true,
+      teamLead: { select: { name: true } },
+    },
+  });
   const results: Array<{ agentId: string; content: string }> = [];
 
   const initiatorKey = apiKeys[initiator.provider];
@@ -274,7 +417,18 @@ export async function runInterAgentConversation(
   await db.agent.update({ where: { id: initiatorAgentId }, data: { status: "thinking" } });
 
   const initiatorResponse = await sendMessageToAgent(
-    agentState(initiator, initiatorKey),
+    agentState(
+      {
+        ...initiator,
+        systemPrompt: extendSystemPromptWithProjectState(initiator.systemPrompt, {
+          projectContext: project.context,
+          sharedMemory: project.sharedMemory,
+          isTeamLead: initiator.id === project.teamLeadAgentId,
+          teamLeadName: project.teamLead?.name ?? null,
+        }),
+      },
+      initiatorKey,
+    ),
     [{ role: "user", content: prompt }],
   );
 
@@ -297,7 +451,18 @@ export async function runInterAgentConversation(
   await db.agent.update({ where: { id: targetAgentId }, data: { status: "thinking" } });
 
   const targetResponse = await sendMessageToAgent(
-    agentState(target, targetKey),
+    agentState(
+      {
+        ...target,
+        systemPrompt: extendSystemPromptWithProjectState(target.systemPrompt, {
+          projectContext: project.context,
+          sharedMemory: project.sharedMemory,
+          isTeamLead: target.id === project.teamLeadAgentId,
+          teamLeadName: project.teamLead?.name ?? null,
+        }),
+      },
+      targetKey,
+    ),
     [{ role: "user", content: `Message from ${initiator.name} (${initiator.role}):\n\n${initiatorResponse}` }],
   );
 

@@ -15,6 +15,11 @@ interface TestsViewProps {
 export function TestsView({ tests }: TestsViewProps) {
   return (
     <div className="h-full overflow-y-auto scrollbar-thin px-6 py-6 space-y-4">
+      {tests.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-border bg-card/30 px-6 py-12 text-center text-sm text-muted-foreground">
+          No automated checks have been recorded for this run yet.
+        </div>
+      ) : null}
       {tests.map((test) => {
         const status = statusIcons[test.status];
         const StatusIcon = status.icon;
