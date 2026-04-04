@@ -32,12 +32,13 @@ export class DashScopeProvider implements AIProvider {
     }
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const response = await this.client.chat.completions.create({
         model: options.model,
         max_tokens: options.maxTokens ?? 4096,
         temperature: options.temperature,
         messages,
-      });
+      }, requestOpts);
 
       return response.choices[0]?.message?.content ?? "";
     } catch (e) {
@@ -56,13 +57,14 @@ export class DashScopeProvider implements AIProvider {
     }
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const stream = await this.client.chat.completions.create({
         model: options.model,
         max_tokens: options.maxTokens ?? 4096,
         temperature: options.temperature,
         messages,
         stream: true,
-      });
+      }, requestOpts);
 
       for await (const chunk of stream) {
         const content = chunk.choices[0]?.delta?.content;

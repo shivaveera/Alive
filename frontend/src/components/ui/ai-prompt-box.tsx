@@ -553,6 +553,7 @@ export const PromptInputBox = React.forwardRef<HTMLDivElement, PromptInputBoxPro
                     type="button"
                     variant="ghost"
                     size="icon"
+                    aria-label={isRecording ? "Stop recording" : "Record voice note"}
                     className={cn(
                       "h-9 w-9 rounded-full",
                       isRecording ? "text-rose-500 hover:text-rose-400" : "text-muted-foreground hover:text-foreground",
@@ -573,6 +574,7 @@ export const PromptInputBox = React.forwardRef<HTMLDivElement, PromptInputBoxPro
                   <Button
                     type="button"
                     size="icon"
+                    aria-label="Send to agents"
                     className={cn(
                       "h-9 w-9 rounded-full",
                       resolvedValue.trim() || files.length > 0

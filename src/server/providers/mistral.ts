@@ -17,6 +17,8 @@ export class MistralProvider implements AIProvider {
   }
 
   async sendMessage(options: SendMessageOptions): Promise<string> {
+    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
     const messages = options.messages.map((m) => ({
       role: m.role as "system" | "user" | "assistant",
       content: m.content,
@@ -41,6 +43,8 @@ export class MistralProvider implements AIProvider {
   }
 
   async *streamMessage(options: SendMessageOptions): AsyncGenerator<StreamChunk> {
+    if (options.signal?.aborted) { yield { type: "error", content: "Aborted" }; return; }
+
     const messages = options.messages.map((m) => ({
       role: m.role as "system" | "user" | "assistant",
       content: m.content,

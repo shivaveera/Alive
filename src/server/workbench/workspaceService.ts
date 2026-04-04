@@ -171,14 +171,9 @@ export async function ensureProjectWorkspace(
     await execFile("git", ["-C", workspaceDir, "rev-parse", "--git-dir"]);
   } catch {
     await execFile("git", ["init", workspaceDir]);
-    // Create initial commit so branches work
-    await fs.writeFile(
-      path.join(workspaceDir, "README.md"),
-      `# ${project.name}\n\nAuto-generated workspace for agent orchestrator.\n`,
-    );
-    await execFile("git", ["-C", workspaceDir, "add", "."]);
-    await execFile("git", ["-C", workspaceDir, "commit", "-m", "Initial workspace setup"]);
   }
+
+  await ensureRepoHasInitialCommit(workspaceDir);
 
   // Update project with the new path
   await db.project.update({
@@ -264,7 +259,7 @@ export async function createAgentSessionWorkspace(
   }
 
   const repoRoot = validation.repoRoot;
-  const baseRevision = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const baseRevision = (await ensureRepoHasInitialCommit(repoRoot)).trim();
   const sessionRoot = path.join(
     os.tmpdir(),
     "agent-orchestrator-worktrees",
@@ -354,6 +349,14 @@ export async function cleanupRunWorktrees(
   } catch {
     // Ignore
   }
+}
+
+export async function createWorkspaceFolder(
+  rootPath: string,
+  relativePath: string,
+): Promise<void> {
+  const resolved = resolveWithinRoot(rootPath, relativePath);
+  await fs.mkdir(resolved, { recursive: true });
 }
 
 export async function listWorkspaceTree(
@@ -700,7 +703,7 @@ async function readWorkspaceFilesByPaths(
   return files;
 }
 
-function resolveWithinRoot(rootPath: string, relativePath: string) {
+export function resolveWithinRoot(rootPath: string, relativePath: string) {
   const normalizedRoot = path.resolve(rootPath);
   const absolutePath = path.resolve(normalizedRoot, relativePath || ".");
 
@@ -720,6 +723,57 @@ async function resolveGitRepoRoot(rootPath: string) {
   } catch {
     return null;
   }
+}
+
+async function ensureGitIdentity(repoRoot: string) {
+  const defaults: Array<[string, string]> = [
+    ["user.name", "Agent Orchestrator"],
+    ["user.email", "agent-orchestrator@local"],
+  ];
+
+  for (const [key, fallback] of defaults) {
+    try {
+      const value = await git(repoRoot, ["config", "--get", key]);
+      if (value.trim()) {
+        continue;
+      }
+    } catch {
+      // Use fallback below.
+    }
+
+    await execFile("git", ["-C", repoRoot, "config", key, fallback]);
+  }
+}
+
+async function ensureRepoHasInitialCommit(repoRoot: string) {
+  try {
+    const head = await git(repoRoot, ["rev-parse", "HEAD"]);
+    if (head.trim()) {
+      // Repo already has commits — nothing to do.
+      return head.trim();
+    }
+  } catch {
+    // `git rev-parse HEAD` throws on a brand-new repo with no commits yet.
+    // Fall through to create the initial commit below.
+  }
+
+  // Guard against "fatal: Not a valid object name 'HEAD'" when creating worktrees
+  // on an empty repository. We create a .gitkeep sentinel file so that the first
+  // commit has at least one tracked object, keeping it compatible with all git
+  // worktree operations that require a valid HEAD revision.
+  await ensureGitIdentity(repoRoot);
+
+  const gitkeepPath = path.join(repoRoot, ".gitkeep");
+  try {
+    await fs.writeFile(gitkeepPath, "", { flag: "wx" }); // "wx" = fail if already exists
+  } catch {
+    // .gitkeep already present — safe to ignore.
+  }
+
+  await execFile("git", ["-C", repoRoot, "add", ".gitkeep"]);
+  await execFile("git", ["-C", repoRoot, "commit", "-m", "Initial commit"]);
+
+  return git(repoRoot, ["rev-parse", "HEAD"]);
 }
 
 function normalizeWorkspacePath(folderPath: string) {

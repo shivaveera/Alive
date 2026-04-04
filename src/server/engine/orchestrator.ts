@@ -1,10 +1,20 @@
 import type { PrismaClient } from "../../../generated/prisma";
 import { extendSystemPromptWithProjectState } from "./agentRoles";
 import { getProvider, type ProviderId } from "../providers/registry";
-import type { ChatMessage, ToolDefinition, ToolResult } from "../providers/base";
+import type { ChatMessage, ToolCall, ToolDefinition, ToolResult } from "../providers/base";
 import { isToolCallableProvider, classifyAIError } from "../providers/base";
 import { persistAgentResponse, touchConversation } from "./postProcess";
+import { parseArtifactsFromMessage } from "./artifactParser";
+import { validateWorkspacePath, writeArtifactsToSession } from "../workbench/workspaceService";
 import { createDefaultToolRegistry, type ToolExecutionContext } from "./tools";
+import {
+  createRunTracker,
+  registerAgentTask,
+  markTaskRunning,
+  markTaskCompleted,
+  markTaskFailed,
+  cleanupRunTracker,
+} from "./agentTaskState";
 
 export type AgentStatus = "idle" | "thinking" | "responding" | "waiting" | "error";
 
@@ -17,16 +27,52 @@ interface AgentState {
   apiKey: string;
 }
 
+const MAX_PROVIDER_RETRIES = 3;
+
+async function withProviderRetry<T>(
+  agent: AgentState,
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < MAX_PROVIDER_RETRIES; attempt++) {
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      const classified = classifyAIError(error, agent.provider, agent.model);
+      const shouldRetry =
+        classified.retryable && attempt < MAX_PROVIDER_RETRIES - 1;
+
+      if (!shouldRetry) {
+        throw error;
+      }
+
+      const backoffMs = 500 * 2 ** attempt;
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
+  }
+
+  throw lastError;
+}
+
 export async function sendMessageToAgent(
   agent: AgentState,
   messages: ChatMessage[],
+  signal?: AbortSignal,
 ): Promise<string> {
   const provider = getProvider(agent.provider, agent.apiKey);
-  return provider.sendMessage({
-    messages,
-    model: agent.model,
-    systemPrompt: agent.systemPrompt,
-  });
+  return withProviderRetry(agent, () =>
+    provider.sendMessage({
+      messages,
+      model: agent.model,
+      systemPrompt: agent.systemPrompt,
+      signal,
+    }),
+  signal);
 }
 
 export async function* streamMessageToAgent(
@@ -56,15 +102,19 @@ export async function sendMessageToAgentWithTools(
   messages: ChatMessage[],
   toolDefs: ToolDefinition[],
   ctx: ToolExecutionContext,
+  signal?: AbortSignal,
 ): Promise<{ text: string; toolLog: Array<{ name: string; args: Record<string, unknown>; result: string; duration: number; isError: boolean }> }> {
   const provider = getProvider(agent.provider, agent.apiKey);
 
   if (!isToolCallableProvider(provider) || toolDefs.length === 0) {
-    const text = await provider.sendMessage({
-      messages,
-      model: agent.model,
-      systemPrompt: agent.systemPrompt,
-    });
+    const text = await withProviderRetry(agent, () =>
+      provider.sendMessage({
+        messages,
+        model: agent.model,
+        systemPrompt: agent.systemPrompt,
+        signal,
+      }),
+    signal);
     return { text, toolLog: [] };
   }
 
@@ -72,15 +122,22 @@ export async function sendMessageToAgentWithTools(
   const toolLog: Array<{ name: string; args: Record<string, unknown>; result: string; duration: number; isError: boolean }> = [];
   let allText = "";
   let toolResults: ToolResult[] | undefined;
+  let previousToolCalls: ToolCall[] | undefined;
 
   for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
-    const response = await provider.sendMessageWithTools({
-      messages,
-      model: agent.model,
-      systemPrompt: agent.systemPrompt,
-      tools: toolDefs,
-      toolResults,
-    });
+    if (signal?.aborted) break;
+
+    const response = await withProviderRetry(agent, () =>
+      provider.sendMessageWithTools({
+        messages,
+        model: agent.model,
+        systemPrompt: agent.systemPrompt,
+        tools: toolDefs,
+        toolResults,
+        previousToolCalls,
+        signal,
+      }),
+    signal);
 
     allText += response.text;
 
@@ -91,6 +148,7 @@ export async function sendMessageToAgentWithTools(
     // Execute each tool call
     const results: ToolResult[] = [];
     for (const tc of response.toolCalls) {
+      if (signal?.aborted) break;
       const start = Date.now();
       const result = await registry.execute(tc.id, tc.name, tc.arguments, ctx);
       const duration = Date.now() - start;
@@ -107,10 +165,7 @@ export async function sendMessageToAgentWithTools(
     }
 
     toolResults = results;
-
-    // For the next iteration, we need to add the assistant's tool-use response
-    // and the tool results to the message history. The provider handles this
-    // internally via toolResults, so we just continue the loop.
+    previousToolCalls = response.toolCalls;
   }
 
   return { text: allText, toolLog };
@@ -154,6 +209,8 @@ export async function runTeamDelegation(
     select: {
       context: true,
       sharedMemory: true,
+      folderPath: true,
+      workspaceStatus: true,
       teamLeadAgentId: true,
       teamLead: { select: { name: true } },
     },
@@ -189,13 +246,19 @@ export async function runTeamDelegation(
   const planPrompt = `You are the Senior Developer leading this team. A user has made a request.
 Your job is to:
 1. Analyze the request
-2. Break it into specific tasks for each team member
-3. Output a JSON block with delegations
+2. Break it into specific tasks — one for EVERY team member
+3. Output a JSON block with delegations for ALL agents
 
 Your team:
 ${teamRoster}
 
 User request: "${userPrompt}"
+
+CRITICAL RULES:
+- You MUST assign a task to EVERY agent listed above — do NOT skip anyone
+- Each task must produce concrete output (code files, specs, test files, etc.)
+- Be specific: include file paths and exact deliverables
+- Agents work in parallel — they cannot see each other's output during this round
 
 Respond with TWO parts:
 FIRST: A brief analysis of the request (2-3 sentences).
@@ -203,12 +266,12 @@ THEN: A JSON block (wrapped in \`\`\`json ... \`\`\`) with this structure:
 \`\`\`json
 {
   "delegations": [
-    { "agentName": "<name>", "task": "<specific task description>" }
+    { "agentName": "<name>", "task": "<specific task with file paths>" }
   ]
 }
 \`\`\`
 
-Be specific in each task. Tell each agent exactly what they need to produce.`;
+You MUST include exactly ${teamAgents.length} delegations — one per team member.`;
 
   const leadAnalysis = await sendMessageToAgent(
     agentState(
@@ -254,15 +317,21 @@ Be specific in each task. Tell each agent exactly what they need to produce.`;
     }));
   }
 
-  // Execute delegated tasks
-  for (const delegation of delegations) {
+  // Execute delegated tasks in parallel
+  const trackerId = `team-${conversationId}`;
+  createRunTracker(trackerId);
+
+  const delegationPromises = delegations.map(async (delegation) => {
     const agent = teamAgents.find(
       (a) => a.name.toLowerCase() === delegation.agentName.toLowerCase(),
     );
-    if (!agent) continue;
+    if (!agent) return null;
 
     const agentKey = apiKeys[agent.provider];
-    if (!agentKey) continue;
+    if (!agentKey) return null;
+
+    const taskState = registerAgentTask(trackerId, agent.id, agent.name);
+    markTaskRunning(trackerId, agent.id);
 
     await db.agent.update({ where: { id: agent.id }, data: { status: "thinking" } });
 
@@ -291,6 +360,7 @@ Address your response back to the team.`;
           agentKey,
         ),
         [{ role: "user", content: taskPrompt }],
+        taskState.abortController.signal,
       );
 
       await persistAgentResponse({
@@ -303,10 +373,24 @@ Address your response back to the team.`;
         metadata: "delegation",
       });
 
-      results.push({ agentId: agent.id, agentName: agent.name, content: response, phase: "delegation" });
+      // Auto-write artifacts to workspace if connected
+      const delegationArtifacts = parseArtifactsFromMessage(response);
+      if (delegationArtifacts.length > 0 && project.folderPath) {
+        const ws = await validateWorkspacePath(project.folderPath);
+        if (ws.status === "connected" && ws.rootPath) {
+          await writeArtifactsToSession(ws.rootPath, response).catch(e =>
+            console.warn("[teamDelegate] artifact write failed:", e),
+          );
+        }
+      }
+
+      markTaskCompleted(trackerId, agent.id);
+      return { agentId: agent.id, agentName: agent.name, content: response, phase: "delegation" } as const;
     } catch (e) {
       const classified = classifyAIError(e, agent.provider ?? "unknown", agent.model ?? undefined);
       const errMsg = `[${classified.type}] ${classified.message}`;
+      markTaskFailed(trackerId, agent.id, classified.message);
+
       await persistAgentResponse({
         db,
         projectId: agent.projectId,
@@ -329,11 +413,19 @@ Address your response back to the team.`;
           },
         });
       } catch { /* ignore if runEvent table doesn't have this run */ }
-      results.push({ agentId: agent.id, agentName: agent.name, content: errMsg, phase: "delegation" });
+      return { agentId: agent.id, agentName: agent.name, content: errMsg, phase: "delegation" } as const;
     } finally {
       await db.agent.update({ where: { id: agent.id }, data: { status: "idle" } });
     }
+  });
+
+  const settled = await Promise.allSettled(delegationPromises);
+  for (const r of settled) {
+    if (r.status === "fulfilled" && r.value) {
+      results.push(r.value);
+    }
   }
+  cleanupRunTracker(trackerId);
 
   // ── Phase 3: Lead collects and summarizes ──
   await db.agent.update({ where: { id: leadAgentId }, data: { status: "thinking" } });

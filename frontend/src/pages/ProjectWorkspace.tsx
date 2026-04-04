@@ -1,5 +1,5 @@
 import { useParams } from "react-router-dom";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { TopBar } from "@/components/layout/TopBar";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -22,9 +22,11 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
-import { MessageSquare, GitCompare, FolderTree, FlaskConical, Clock, RefreshCw, Save, Plus, MessageSquareText, Users, Monitor } from "lucide-react";
+import { MessageSquare, GitCompare, FolderTree, FlaskConical, Clock, RefreshCw, Save, Plus, MessageSquareText, Users, Monitor, ScrollText, Play, Square, ExternalLink } from "lucide-react";
+import { InteractiveLogsTable } from "@/components/ui/interactive-logs-table";
 import { PixelAgentOffice } from "@/components/pixel-office";
 import type { AgentVisualState } from "@/components/pixel-office";
+import AnimatedTooltipMotion from "@/components/ui/animated-tooltip";
 
 
 function parseDiffHunks(diff: string) {
@@ -45,6 +47,29 @@ function parseDiffHunks(diff: string) {
 
 function getConversationMessageCount(conversation: any) {
   return Number(conversation?._count?.messages ?? conversation?.messages?.length ?? 0);
+}
+
+function normalizeAgentVisualStatus(
+  baseStatus: string | null | undefined,
+  taskStatus?: string | null,
+  hasError?: boolean,
+  hasFailingTest?: boolean,
+): AgentVisualState["status"] {
+  if (hasError) return "error";
+  if (hasFailingTest) return "testing";
+
+  const normalizedTask = (taskStatus ?? "").toLowerCase();
+  if (normalizedTask === "running" || normalizedTask === "in-progress") return "writing";
+  if (normalizedTask === "pending") return "thinking";
+  if (normalizedTask === "review-needed") return "reviewing";
+  if (normalizedTask === "completed" || normalizedTask === "no-changes") return "idle";
+
+  const normalizedBase = (baseStatus ?? "").toLowerCase();
+  if (normalizedBase === "thinking") return "thinking";
+  if (normalizedBase === "responding" || normalizedBase === "active") return "writing";
+  if (normalizedBase === "waiting") return "waiting";
+  if (normalizedBase === "error") return "error";
+  return "idle";
 }
 
 function canonicalizeConversations(conversations: any[]) {
@@ -81,6 +106,133 @@ function canonicalizeConversations(conversations: any[]) {
   });
 }
 
+function PreviewPanel({ projectId }: { projectId: string }) {
+  const [previewState, setPreviewState] = useState<{
+    running: boolean;
+    url?: string;
+    port?: number;
+    status: string;
+    logs: string[];
+    error?: string;
+  }>({ running: false, status: "stopped", logs: [] });
+  const [loading, setLoading] = useState(false);
+  const { toast } = useToast();
+
+  // Poll preview status — always poll to auto-detect servers started by run completion
+  const statusQuery = useQuery({
+    queryKey: ["preview-status", projectId],
+    queryFn: () => trpcQuery("workspace.previewStatus", { projectId }),
+    refetchInterval: 5000,
+  });
+
+  useEffect(() => {
+    if (statusQuery.data) {
+      setPreviewState(statusQuery.data as any);
+    }
+  }, [statusQuery.data]);
+
+  const handleStart = async () => {
+    setLoading(true);
+    try {
+      const result = await trpcMutation("workspace.startPreview", { projectId });
+      setPreviewState({ running: true, ...(result as any) });
+      toast({ title: "Preview server started", description: `Running on port ${(result as any).port}` });
+    } catch (e) {
+      toast({ title: "Failed to start preview", description: (e as Error).message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+      statusQuery.refetch();
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      await trpcMutation("workspace.stopPreview", { projectId });
+      setPreviewState({ running: false, status: "stopped", logs: [] });
+      toast({ title: "Preview server stopped" });
+    } catch (e) {
+      toast({ title: "Failed to stop", description: (e as Error).message, variant: "destructive" });
+    }
+    statusQuery.refetch();
+  };
+
+  return (
+    <div className="h-full flex flex-col">
+      <div className="flex items-center justify-between gap-2 px-6 py-3 border-b border-border bg-card/30">
+        <div className="flex items-center gap-3">
+          {previewState.running ? (
+            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+          ) : (
+            <div className="w-2 h-2 rounded-full bg-muted-foreground/40" />
+          )}
+          <span className="text-sm font-medium text-foreground">
+            {previewState.running ? "Preview Running" : "Preview Stopped"}
+          </span>
+          {previewState.port && (
+            <span className="text-xs text-muted-foreground">
+              Port {previewState.port}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {previewState.running && previewState.url && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => window.open(previewState.url, "_blank")}
+            >
+              <ExternalLink className="w-3.5 h-3.5 mr-1" />
+              Open in Tab
+            </Button>
+          )}
+          {previewState.running ? (
+            <Button variant="destructive" size="sm" onClick={handleStop}>
+              <Square className="w-3.5 h-3.5 mr-1" />
+              Stop
+            </Button>
+          ) : (
+            <Button size="sm" onClick={handleStart} disabled={loading}>
+              <Play className="w-3.5 h-3.5 mr-1" />
+              {loading ? "Starting..." : "Start Preview"}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {previewState.running && previewState.url ? (
+        <iframe
+          src={previewState.url}
+          className="flex-1 w-full border-0 bg-white"
+          title="App Preview"
+          sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+        />
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center gap-4 text-muted-foreground">
+          {previewState.status === "failed" ? (
+            <>
+              <div className="text-destructive font-medium">Preview failed to start</div>
+              <p className="text-sm max-w-md text-center">{previewState.error}</p>
+              {previewState.logs.length > 0 && (
+                <pre className="text-xs bg-muted/50 rounded-lg p-4 max-w-2xl max-h-48 overflow-auto w-full">
+                  {previewState.logs.slice(-20).join("\n")}
+                </pre>
+              )}
+            </>
+          ) : (
+            <>
+              <Monitor className="w-12 h-12 text-muted-foreground/30" />
+              <p className="text-sm">Click "Start Preview" to launch the app your agents built</p>
+              <p className="text-xs text-muted-foreground/60">
+                Detects npm/vite/next projects and starts the dev server automatically
+              </p>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ProjectWorkspace() {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
@@ -95,6 +247,7 @@ export default function ProjectWorkspace() {
   const [triggeringHeartbeat, setTriggeringHeartbeat] = useState(false);
   const [creatingConversation, setCreatingConversation] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const { data: project } = useQuery({
     queryKey: ['project', id],
@@ -239,6 +392,28 @@ export default function ProjectWorkspace() {
   const runId = selectedRun?.id;
   const isRunning = selectedRun?.status === 'running';
 
+  const prevIsRunning = useRef(false);
+
+  useEffect(() => {
+    if (prevIsRunning.current && !isRunning && selectedRun) {
+      const fileCount = fileChanges?.length ?? 0;
+      const status = (selectedRun as any)?.status;
+      if (status === 'completed') {
+        toast({
+          title: "Run Complete",
+          description: `${fileCount} file${fileCount !== 1 ? 's' : ''} changed.`,
+        });
+      } else if (status === 'failed' || status === 'needs-attention') {
+        toast({
+          title: "Run Finished",
+          description: status === 'failed' ? "Run encountered errors." : "Some tasks need attention.",
+          variant: "destructive",
+        });
+      }
+    }
+    prevIsRunning.current = isRunning;
+  }, [isRunning, selectedRun]);
+
   // Keep polling for a few seconds after run finishes so late-arriving
   // diffs, events, and test results are captured by the frontend.
   const [recentlyFinishedUntil, setRecentlyFinishedUntil] = useState<number>(0);
@@ -324,7 +499,13 @@ export default function ProjectWorkspace() {
     id: fc.id,
     filename: fc.filePath,
     agent: fc.agent?.name ?? agentNameMap[fc.agentId] ?? 'Agent',
-    status: (fc.status === 'approved' ? 'approved' : fc.status === 'promoted' ? 'promoted' : 'pending') as 'pending' | 'approved' | 'promoted',
+    status: (fc.status === 'approved'
+      ? 'approved'
+      : fc.status === 'promoted'
+        ? 'promoted'
+        : fc.status === 'rejected'
+          ? 'rejected'
+          : 'pending') as 'pending' | 'approved' | 'promoted' | 'rejected',
     additions: (fc.diffText ?? '').split('\n').filter((l: string) => l.startsWith('+')).length,
     deletions: (fc.diffText ?? '').split('\n').filter((l: string) => l.startsWith('-')).length,
     hunks: fc.diffText ? parseDiffHunks(fc.diffText) : [],
@@ -352,6 +533,7 @@ export default function ProjectWorkspace() {
     'task.assigned': 'task', 'task.reassigned': 'task',
     'file.changed': 'diff', 'diff.updated': 'diff',
     'promotion.applied': 'diff', 'coordinator.approved': 'diff', 'coordinator.rejected': 'diff',
+    'review.ready': 'diff',
     'test.started': 'test', 'test.finished': 'test',
     'coordinator.plan': 'message', 'coordinator.review.requested': 'status',
     'agent.spawned': 'status',
@@ -365,6 +547,28 @@ export default function ProjectWorkspace() {
     timestamp: new Date(e.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     detail: e.content ?? undefined,
   }));
+
+  const liveAgentStates: AgentVisualState[] = (((project as any)?.agents ?? []) as any[]).map((agent: any) => {
+    const agentTask = ((runTasks as any[]) ?? []).find((task: any) => task.agent?.id === agent.id);
+    const agentHasError = ((runEvents as any[]) ?? []).some((event: any) =>
+      event.agentId === agent.id && /error|fail|api\./i.test(event.type ?? ""),
+    );
+    const agentHasFailingTest = ((runTests as any[]) ?? []).some((test: any) =>
+      test.agentId === agent.id && test.status !== "passed",
+    );
+
+    return {
+      id: agent.id,
+      name: agent.name,
+      role: agent.role,
+      status: normalizeAgentVisualStatus(
+        agent.status,
+        agentTask?.status,
+        agentHasError,
+        agentHasFailingTest,
+      ),
+    };
+  });
 
   useEffect(() => {
     const nextProject = project as any;
@@ -446,6 +650,7 @@ export default function ProjectWorkspace() {
       <TopBar
         title={(project as any)?.name ?? id ?? 'Project'}
         subtitle={(project as any)?.folderPath ?? undefined}
+        actions={<AnimatedTooltipMotion />}
       />
       <div className="flex-1 flex flex-col overflow-hidden">
         <Accordion
@@ -459,7 +664,7 @@ export default function ProjectWorkspace() {
               window.localStorage.setItem(`ao-project-controls-open:${id}`, String(nextOpen));
             }
           }}
-          className="border-b border-border bg-card/30 px-6"
+          className="border-b border-border bg-card/30 px-3 sm:px-6"
         >
           <AccordionItem value="controls" className="border-none">
             <AccordionTrigger className="py-4 hover:no-underline">
@@ -564,13 +769,30 @@ export default function ProjectWorkspace() {
                   />
                 </div>
               </div>
+
+              {/* Danger Zone */}
+              <div className="mt-6 pt-4 border-t border-red-500/20">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-red-400 mb-3">Danger Zone</h4>
+                <div className="flex items-center justify-between rounded-lg border border-red-500/20 bg-red-500/5 px-4 py-3">
+                  <div>
+                    <p className="text-sm font-medium text-foreground">Delete this project</p>
+                    <p className="text-xs text-muted-foreground">This action cannot be undone. All data will be permanently removed.</p>
+                  </div>
+                  <button
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="px-3 py-1.5 text-xs font-medium rounded-md border border-red-500/30 bg-red-500/10 text-red-400 hover:bg-red-500/20 transition-colors"
+                  >
+                    Delete Project
+                  </button>
+                </div>
+              </div>
             </AccordionContent>
           </AccordionItem>
         </Accordion>
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-col flex-1 overflow-hidden">
-          <div className="border-b border-border px-6">
-            <TabsList className="bg-transparent h-10 p-0 gap-0">
+          <div className="border-b border-border px-2 sm:px-6 overflow-x-auto scrollbar-thin">
+            <TabsList className="bg-transparent h-10 p-0 gap-0 w-max sm:w-auto">
               {[
                 { value: "chat", label: "Chat", icon: MessageSquare },
                 { value: "team", label: "Team", icon: Users },
@@ -578,40 +800,100 @@ export default function ProjectWorkspace() {
                 { value: "files", label: "Files", icon: FolderTree },
                 { value: "tests", label: "Tests", icon: FlaskConical },
                 { value: "timeline", label: "Timeline", icon: Clock },
+                { value: "logs", label: "Logs", icon: ScrollText },
+                { value: "preview", label: "Preview", icon: Play },
                 { value: "live", label: "Live", icon: Monitor },
               ].map((tab) => (
                 <TabsTrigger
                   key={tab.value}
                   value={tab.value}
-                  className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 gap-1.5 text-muted-foreground data-[state=active]:text-foreground"
+                  className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-2 sm:px-4 gap-1 sm:gap-1.5 text-muted-foreground data-[state=active]:text-foreground whitespace-nowrap text-xs sm:text-sm"
                 >
                   <tab.icon className="w-3.5 h-3.5" />
-                  {tab.label}
+                  <span className="hidden sm:inline">{tab.label}</span>
                 </TabsTrigger>
               ))}
             </TabsList>
           </div>
+          {/* Run Progress Bar */}
+          {isRunning && runTasks && runTasks.length > 0 && (() => {
+            const total = runTasks.length;
+            const completed = runTasks.filter((t: any) =>
+              t.status === 'completed' || t.status === 'done' || t.status === 'no-changes'
+            ).length;
+            const pct = total > 0 ? Math.round((completed / total) * 100) : 0;
+            return (
+              <div className="px-6 py-2 border-b border-border bg-card/20">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs text-muted-foreground">{completed}/{total} tasks complete</span>
+                  <span className="text-xs font-medium text-foreground">{pct}%</span>
+                </div>
+                <div className="h-1.5 rounded-full bg-border overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-700 ease-out"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
           {activeTab !== "chat" && isShowingFallbackRun && selectedRun ? (
-            <div className="border-b border-border bg-card/20 px-6 py-2 text-xs text-muted-foreground">
-              This thread has no run data yet. Showing the latest available project run:
-              {" "}
-              <span className="font-medium text-foreground">
-                {selectedRun.title ?? selectedRun.id}
+            <div className="border-b border-border bg-card/20 px-6 py-2 flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                This thread has no run data yet. Showing the latest available project run:
+                {" "}
+                <span className="font-medium text-foreground">
+                  {selectedRun.title ?? selectedRun.id}
+                </span>
               </span>
+              {selectedRun && (
+                <div className="flex items-center gap-1.5">
+                  <div className={`w-2 h-2 rounded-full ${
+                    (selectedRun as any)?.status === 'running' ? 'bg-sky-500 animate-pulse' :
+                    (selectedRun as any)?.status === 'completed' ? 'bg-emerald-500' :
+                    (selectedRun as any)?.status === 'failed' ? 'bg-red-500' :
+                    (selectedRun as any)?.status === 'needs-attention' ? 'bg-amber-500' :
+                    'bg-zinc-500'
+                  }`} />
+                  <span className="text-xs text-muted-foreground capitalize">
+                    {(selectedRun as any)?.status ?? 'pending'}
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : selectedRun && activeTab !== "chat" ? (
+            <div className="border-b border-border bg-card/20 px-6 py-2 flex items-center justify-end">
+              <div className="flex items-center gap-1.5">
+                <div className={`w-2 h-2 rounded-full ${
+                  (selectedRun as any)?.status === 'running' ? 'bg-sky-500 animate-pulse' :
+                  (selectedRun as any)?.status === 'completed' ? 'bg-emerald-500' :
+                  (selectedRun as any)?.status === 'failed' ? 'bg-red-500' :
+                  (selectedRun as any)?.status === 'needs-attention' ? 'bg-amber-500' :
+                  'bg-zinc-500'
+                }`} />
+                <span className="text-xs text-muted-foreground capitalize">
+                  {(selectedRun as any)?.status ?? 'pending'}
+                </span>
+              </div>
             </div>
           ) : null}
           <TabsContent value="chat" className="flex-1 overflow-hidden m-0">
             <div className="flex h-full flex-col overflow-hidden">
-              <div className="flex items-center justify-between gap-3 border-b border-border bg-card/30 px-6 py-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 border-b border-border bg-card/30 px-3 sm:px-6 py-3">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-foreground">Chat Threads</p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-xs text-muted-foreground hidden sm:block">
                     Keep one persistent thread per project and create more only when needed.
                   </p>
+                  {(project as any)?.description && (
+                    <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+                      {(project as any).description}
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <select
-                    className="min-w-[240px] rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
+                    className="min-w-0 sm:min-w-[240px] w-full sm:w-auto rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
                     value={activeConversationId ?? ""}
                     onChange={(event) => {
                       const nextConversationId = event.target.value || null;
@@ -700,6 +982,7 @@ export default function ProjectWorkspace() {
               artifacts={projectArtifacts as any[]}
               runTitle={selectedRun?.title ?? null}
               projectId={id}
+              runId={runId}
             />
           </TabsContent>
           <TabsContent value="files" className="flex-1 overflow-hidden m-0">
@@ -716,22 +999,28 @@ export default function ProjectWorkspace() {
           <TabsContent value="timeline" className="flex-1 overflow-hidden m-0">
             <RunTimeline events={timeline} tasks={runTasks as any[]} />
           </TabsContent>
+          <TabsContent value="logs" className="flex-1 overflow-hidden m-0">
+            <InteractiveLogsTable events={runEvents as any[]} />
+          </TabsContent>
+          <TabsContent value="preview" className="flex-1 overflow-hidden m-0">
+            <PreviewPanel projectId={id!} />
+          </TabsContent>
           <TabsContent value="live" className="flex-1 overflow-hidden m-0">
             <div className="h-full flex flex-col">
-              <div className="flex items-center gap-2 px-6 py-3 border-b border-border bg-card/30">
-                <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-sm font-medium text-foreground">Live Agent Office</span>
-                <span className="text-xs text-muted-foreground ml-1">
-                  {((project as any)?.agents ?? []).length} agents
-                </span>
+              <div className="flex items-center justify-between gap-2 px-6 py-3 border-b border-border bg-card/30">
+                <div className="flex items-center gap-2">
+                  <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="text-sm font-medium text-foreground">Live Agent Office</span>
+                  <span className="text-xs text-muted-foreground ml-1">
+                    {((project as any)?.agents ?? []).length} agents
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Toggle sidebar preview with the eye icon in the sidebar
+                </p>
               </div>
               <PixelAgentOffice
-                agents={((project as any)?.agents ?? []).map((a: any): AgentVisualState => ({
-                  id: a.id,
-                  name: a.name,
-                  role: a.role,
-                  status: (a.status === 'active' ? 'writing' : a.status === 'idle' || a.status === 'ready' ? 'idle' : (a.status ?? 'idle')) as AgentVisualState['status'],
-                }))}
+                agents={liveAgentStates}
                 className="flex-1 min-h-0"
                 zoom={5}
                 onAgentClick={(agentId) => {
@@ -742,6 +1031,39 @@ export default function ProjectWorkspace() {
           </TabsContent>
         </Tabs>
       </div>
+
+      {showDeleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          <div className="fixed inset-0 bg-black/60" onClick={() => setShowDeleteConfirm(false)} />
+          <div className="relative z-10 w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl">
+            <h3 className="text-lg font-semibold text-foreground mb-2">Delete Project</h3>
+            <p className="text-sm text-muted-foreground mb-4">
+              Are you sure you want to delete <span className="font-medium text-foreground">{(project as any)?.name}</span>? This will permanently remove all agents, conversations, runs, and files.
+            </p>
+            <div className="flex justify-end gap-3">
+              <button
+                onClick={() => setShowDeleteConfirm(false)}
+                className="px-4 py-2 text-sm rounded-md border border-border bg-card text-foreground hover:bg-accent transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await trpcMutation('project.delete', { id });
+                    window.location.href = '/';
+                  } catch (err) {
+                    toast({ title: 'Failed to delete project', variant: 'destructive' });
+                  }
+                }}
+                className="px-4 py-2 text-sm font-medium rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors"
+              >
+                Delete Forever
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

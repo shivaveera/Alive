@@ -1,7 +1,13 @@
 import { z } from "zod";
-import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { createTRPCRouter, publicProcedure, TRPCError } from "~/server/api/trpc";
+import {
+  startPreviewServer,
+  stopPreviewServer,
+  getPreviewStatus,
+} from "~/server/workbench/previewService";
 import {
   browseWorkspaceDirectories,
+  createWorkspaceFolder,
   getProjectWorkspace,
   listWorkspaceFolder,
   readWorkspaceFolder,
@@ -27,6 +33,27 @@ export const workspaceRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       return syncProjectWorkspaceStatus(ctx.db, input.projectId, input.folderPath);
+    }),
+
+  createFolder: publicProcedure
+    .input(
+      z.object({
+        projectId: z.string(),
+        folderPath: z.string().min(1),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const project = await ctx.db.project.findUniqueOrThrow({
+        where: { id: input.projectId },
+      });
+      if (!project.folderPath) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Project has no workspace connected",
+        });
+      }
+      await createWorkspaceFolder(project.folderPath, input.folderPath);
+      return { success: true, path: input.folderPath };
     }),
 
   browseDirectories: publicProcedure
@@ -122,5 +149,36 @@ export const workspaceRouter = createTRPCRouter({
       });
 
       return files;
+    }),
+
+  // ── Preview Server Management ──────────────────────────────────────
+
+  startPreview: publicProcedure
+    .input(z.object({ projectId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const project = await ctx.db.project.findUniqueOrThrow({
+        where: { id: input.projectId },
+        select: { folderPath: true, workspaceStatus: true },
+      });
+      if (!project.folderPath || project.workspaceStatus !== "connected") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "Project workspace is not connected.",
+        });
+      }
+      return startPreviewServer(input.projectId, project.folderPath);
+    }),
+
+  stopPreview: publicProcedure
+    .input(z.object({ projectId: z.string() }))
+    .mutation(async ({ input }) => {
+      await stopPreviewServer(input.projectId);
+      return { stopped: true };
+    }),
+
+  previewStatus: publicProcedure
+    .input(z.object({ projectId: z.string() }))
+    .query(({ input }) => {
+      return getPreviewStatus(input.projectId);
     }),
 });

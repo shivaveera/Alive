@@ -28,7 +28,7 @@ export interface ChatMessage {
 export interface DiffFile {
   filename: string;
   agent: string;
-  status: "pending" | "approved" | "promoted";
+  status: "pending" | "approved" | "promoted" | "rejected";
   additions: number;
   deletions: number;
   hunks: DiffHunk[];

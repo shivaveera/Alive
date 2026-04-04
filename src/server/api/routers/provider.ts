@@ -1,8 +1,67 @@
 import { z } from "zod";
-import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { createTRPCRouter, publicProcedure, TRPCError } from "~/server/api/trpc";
 import { getProviderList, getAllModels, PROVIDER_CONFIGS, clearProviderCache, type ProviderId } from "~/server/providers/registry";
 import crypto from "crypto";
 import { encrypt } from "~/server/lib/encryption";
+
+type ValidationState = "valid" | "invalid" | "unverified";
+
+function normalizeApiKey(input: string) {
+  return input.trim();
+}
+
+function isObviouslyInvalidApiKey(provider: string, apiKey: string) {
+  if (!apiKey) return true;
+
+  switch (provider) {
+    case "anthropic":
+      return !apiKey.startsWith("sk-ant-");
+    case "openai":
+    case "deepseek":
+    case "dashscope":
+      return !apiKey.startsWith("sk-");
+    case "gemini":
+      return !apiKey.startsWith("AIza");
+    case "mistral":
+      return apiKey.length < 10;
+    default:
+      return false;
+  }
+}
+
+async function determineValidationState(
+  provider: ProviderId,
+  apiKey: string,
+): Promise<ValidationState> {
+  if (isObviouslyInvalidApiKey(provider, apiKey)) {
+    return "invalid";
+  }
+
+  if (process.env.AO_TEST_MODE === "1") {
+    return "valid";
+  }
+
+  const config = PROVIDER_CONFIGS[provider];
+  const providerClient = config.factory(apiKey);
+
+  try {
+    const timeoutPromise = new Promise<ValidationState>((resolve) =>
+      setTimeout(() => resolve("unverified"), 8000),
+    );
+    return await Promise.race([
+      providerClient.validateApiKey(apiKey).then((isValid) =>
+        isValid ? "valid" : "unverified",
+      ),
+      timeoutPromise,
+    ]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/unauthorized|authentication|forbidden|invalid api key|401|403/i.test(message)) {
+      return "invalid";
+    }
+    return "unverified";
+  }
+}
 
 export const providerRouter = createTRPCRouter({
   list: publicProcedure.query(() => {
@@ -26,7 +85,7 @@ export const providerRouter = createTRPCRouter({
     .input(
       z.object({
         provider: z.string(),
-        apiKey: z.string(),
+        apiKey: z.string().min(1),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -37,61 +96,72 @@ export const providerRouter = createTRPCRouter({
         });
       }
 
+      const apiKey = normalizeApiKey(input.apiKey);
       const keyHash = crypto
         .createHash("sha256")
-        .update(input.apiKey)
+        .update(apiKey)
         .digest("hex");
-      const keyPreview = `${input.apiKey.slice(0, 6)}...${input.apiKey.slice(-4)}`;
+      const keyPreview = `${apiKey.slice(0, 6)}...${apiKey.slice(-4)}`;
       const config = PROVIDER_CONFIGS[input.provider as ProviderId];
 
       if (!config) {
-        throw new Error(`Unknown provider: ${input.provider}`);
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Unknown provider: ${input.provider}`,
+        });
       }
 
-      let isValid = false;
-      try {
-        const provider = config.factory(input.apiKey);
-        // 8s timeout — some provider /models endpoints are slow or unsupported
-        const timeoutPromise = new Promise<boolean>((resolve) =>
-          setTimeout(() => resolve(false), 8000),
-        );
-        isValid = await Promise.race([
-          provider.validateApiKey(input.apiKey),
-          timeoutPromise,
-        ]);
-      } catch {
-        isValid = false;
+      const validationState = await determineValidationState(
+        input.provider as ProviderId,
+        apiKey,
+      );
+
+      if (validationState === "invalid") {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "API key is invalid — authentication rejected by provider",
+        });
       }
 
-      const encryptedKey = encrypt(input.apiKey);
+      const encryptedKey = encrypt(apiKey);
 
       // Invalidate cached provider instances so rotated keys take effect immediately
       clearProviderCache(input.provider);
 
-      return ctx.db.apiKey.upsert({
+      const record = await ctx.db.apiKey.upsert({
         where: {
           userId_provider: {
             userId: user.id,
             provider: input.provider,
           },
         },
-        update: { keyHash, keyPreview, encryptedKey, isValid },
+        update: {
+          keyHash,
+          keyPreview,
+          encryptedKey,
+          isValid: validationState === "valid",
+        },
         create: {
           userId: user.id,
           provider: input.provider,
           keyHash,
           keyPreview,
           encryptedKey,
-          isValid,
+          isValid: validationState === "valid",
         },
       });
+
+      return {
+        ...record,
+        validationState,
+      };
     }),
 
   getApiKeys: publicProcedure.query(async ({ ctx }) => {
     const user = await ctx.db.user.findFirst();
     if (!user) return [];
 
-    return ctx.db.apiKey.findMany({
+    const records = await ctx.db.apiKey.findMany({
       where: { userId: user.id },
       select: {
         provider: true,
@@ -99,7 +169,13 @@ export const providerRouter = createTRPCRouter({
         isValid: true,
         createdAt: true,
       },
+      orderBy: { provider: "asc" },
     });
+
+    return records.map((record) => ({
+      ...record,
+      validationState: record.isValid ? "valid" : "unverified",
+    }));
   }),
 
   validateKey: publicProcedure
@@ -116,9 +192,9 @@ export const providerRouter = createTRPCRouter({
       try {
         const provider = config.factory(input.apiKey);
         const valid = await provider.validateApiKey(input.apiKey);
-        return { valid };
+        return { valid, validationState: valid ? "valid" : "unverified" };
       } catch (e) {
-        return { valid: false, error: (e as Error).message };
+        return { valid: false, validationState: "invalid", error: (e as Error).message };
       }
     }),
 

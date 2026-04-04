@@ -32,6 +32,10 @@ export class ToolRegistry {
     args: Record<string, unknown>,
     ctx: ToolExecutionContext,
   ): Promise<ToolResult> {
+    if (ctx.signal?.aborted) {
+      return { toolCallId, content: "Task was cancelled.", isError: true };
+    }
+
     const handler = this.tools.get(name);
     if (!handler) {
       return {

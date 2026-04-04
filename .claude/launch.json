@@ -3,28 +3,43 @@
   "configurations": [
     {
       "name": "next-dev",
-      "runtimeExecutable": "/Users/shivaveera/.bun/bin/bun",
+      "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
-      "port": 3000
+      "port": 3000,
+      "env": {
+        "DATABASE_URL": "file:./prisma/db.sqlite",
+        "ENCRYPTION_KEY": "1c7848d46387f8c1addd34aef5871b8d",
+        "PATH": "/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/bin:/bin"
+      }
+    },
+    {
+      "name": "frontend-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--", "--host", "127.0.0.1", "--port", "8080"],
+      "cwd": "frontend",
+      "port": 8080,
+      "env": {
+        "PATH": "/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/bin:/bin"
+      }
+    },
+    {
+      "name": "ai-explainer-site",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["serve", "-p", "9090", "."],
+      "cwd": "/Users/shivaveera/agent-workspaces/ai-explainer-website-x00j1i",
+      "port": 9090,
+      "env": {
+        "PATH": "/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/bin:/bin"
+      }
     },
     {
       "name": "prisma-studio",
-      "runtimeExecutable": "/Users/shivaveera/.bun/bin/bun",
+      "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "db:studio"],
-      "port": 5555
-    },
-    {
-      "name": "next-start",
-      "runtimeExecutable": "/Users/shivaveera/.bun/bin/bun",
-      "runtimeArgs": ["run", "start", "--", "-p", "3001"],
-      "port": 3001
-    },
-    {
-      "name": "lovable-dev",
-      "runtimeExecutable": "/Users/shivaveera/.bun/bin/bun",
-      "runtimeArgs": ["run", "dev"],
-      "cwd": "frontend",
-      "port": 8080
+      "port": 5555,
+      "env": {
+        "PATH": "/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/bin:/bin"
+      }
     }
   ]
 }

@@ -21,6 +21,18 @@ export class OpenAIProvider implements ToolCallableProvider {
     this.client = new OpenAI({ apiKey });
   }
 
+  private buildTokenLimit(model: string, maxTokens?: number) {
+    const tokenLimit = maxTokens ?? 4096;
+
+    // GPT-5 and reasoning-class OpenAI models use max_completion_tokens
+    // instead of max_tokens on the chat completions API.
+    if (/^(gpt-5|o1|o3)/i.test(model)) {
+      return { max_completion_tokens: tokenLimit };
+    }
+
+    return { max_tokens: tokenLimit };
+  }
+
   async sendMessage(options: SendMessageOptions): Promise<string> {
     const messages = options.messages.map((m) => ({
       role: m.role,
@@ -32,12 +44,13 @@ export class OpenAIProvider implements ToolCallableProvider {
     }
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const response = await this.client.chat.completions.create({
         model: options.model,
-        max_tokens: options.maxTokens ?? 4096,
+        ...this.buildTokenLimit(options.model, options.maxTokens),
         temperature: options.temperature,
         messages,
-      });
+      }, requestOpts);
 
       return response.choices[0]?.message?.content ?? "";
     } catch (e) {
@@ -56,13 +69,14 @@ export class OpenAIProvider implements ToolCallableProvider {
     }
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const stream = await this.client.chat.completions.create({
         model: options.model,
-        max_tokens: options.maxTokens ?? 4096,
+        ...this.buildTokenLimit(options.model, options.maxTokens),
         temperature: options.temperature,
         messages,
         stream: true,
-      });
+      }, requestOpts);
 
       for await (const chunk of stream) {
         const content = chunk.choices[0]?.delta?.content;
@@ -87,7 +101,23 @@ export class OpenAIProvider implements ToolCallableProvider {
       messages.unshift({ role: "system", content: options.systemPrompt });
     }
 
-    // Append tool results as assistant tool_calls + tool response messages
+    // OpenAI requires tool result messages to be preceded by the assistant
+    // message that declared the corresponding tool_calls.
+    if (options.toolResults?.length && options.previousToolCalls?.length) {
+      messages.push({
+        role: "assistant",
+        content: null,
+        tool_calls: options.previousToolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function" as const,
+          function: {
+            name: tc.name,
+            arguments: JSON.stringify(tc.arguments),
+          },
+        })),
+      });
+    }
+
     if (options.toolResults?.length) {
       for (const tr of options.toolResults) {
         messages.push({
@@ -111,13 +141,14 @@ export class OpenAIProvider implements ToolCallableProvider {
     );
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const response = await this.client.chat.completions.create({
         model: options.model,
-        max_tokens: options.maxTokens ?? 4096,
+        ...this.buildTokenLimit(options.model, options.maxTokens),
         temperature: options.temperature,
         messages,
         ...(tools.length > 0 ? { tools } : {}),
-      });
+      }, requestOpts);
 
       const choice = response.choices[0];
       const text = choice?.message?.content ?? "";
@@ -147,7 +178,6 @@ export class OpenAIProvider implements ToolCallableProvider {
 
   getModels(): ModelInfo[] {
     return [
-      { id: "gpt-5.4-mini", name: "GPT-5.4 Mini", provider: "openai", maxTokens: 32768, supportsStreaming: true },
       { id: "gpt-5.4-nano", name: "GPT-5.4 Nano", provider: "openai", maxTokens: 16384, supportsStreaming: true },
       { id: "gpt-4o", name: "GPT-4o", provider: "openai", maxTokens: 16384, supportsStreaming: true },
       { id: "gpt-4o-mini", name: "GPT-4o Mini", provider: "openai", maxTokens: 16384, supportsStreaming: true },

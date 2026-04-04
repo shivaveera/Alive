@@ -181,17 +181,30 @@ export function ComposerPanel({
         trimmedMessage || "Please review the attached local files."
       }${fileLabel}`;
 
+      // Single-agent @mention bypass: when exactly one agent is @mentioned
+      // (and no explicit dropdown selection or multi-mode), route to direct chat
+      // instead of the full run delegation loop. This lets users send directly
+      // to a specific agent without the Team Lead re-interpreting the request.
+      const isSingleAgentMention =
+        mentionedAgentIds.length === 1 &&
+        payload.agentIds.length === 0 &&
+        selectedAgentIds.length === 0 &&
+        !payload.modes.canvas &&
+        !payload.modes.think;
+
       // Use run.start (full orchestration with delegation + file creation) when:
       //   - Canvas mode is on, OR
       //   - Multiple agents are targeted/mentioned, OR
       //   - Any agent is explicitly selected via the dropdown
-      // Use conversation.sendMessage (simple chat) only for casual single-agent Q&A
+      // Use conversation.sendMessage (simple chat) for casual Q&A or single @mention
       shouldStartRun =
-        payload.modes.canvas ||
-        payload.modes.think ||
-        selectedIds.size > 1 ||
-        payload.agentIds.length > 0 ||
-        looksLikeImplementationRequest(trimmedMessage);
+        !isSingleAgentMention && (
+          payload.modes.canvas ||
+          payload.modes.think ||
+          selectedIds.size > 1 ||
+          payload.agentIds.length > 0 ||
+          looksLikeImplementationRequest(trimmedMessage)
+        );
 
       if (shouldStartRun) {
         const run = await trpcMutation("run.start", {
@@ -265,7 +278,7 @@ export function ComposerPanel({
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {activeThinkers.map((agent) => (
                   <div
-                    key={agent.name}
+                    key={agent.id ?? agent.name}
                     className="rounded-xl border border-border bg-background/80 px-3 py-3"
                   >
                     <div className="mb-2 flex items-center justify-between gap-2">
@@ -304,7 +317,7 @@ export function ComposerPanel({
           <div
             key={msg.id}
             className={cn(
-              "flex gap-3 max-w-2xl",
+              "flex gap-3 max-w-full sm:max-w-2xl",
               msg.role === "user" ? "ml-auto flex-row-reverse" : msg.role === "system" ? "mx-auto max-w-xl" : ""
             )}
           >
@@ -375,7 +388,7 @@ export function ComposerPanel({
 
       {/* Input */}
       <div className="border-t border-border px-6 py-4">
-        <div className="relative mx-auto flex max-w-4xl items-end gap-3">
+        <div className="relative mx-auto flex max-w-full sm:max-w-4xl items-end gap-3">
           {/* @mention dropdown */}
           {mentionQuery !== null && filteredAgents.length > 0 && (
             <div className="absolute bottom-full left-0 z-50 mb-2 w-64 overflow-hidden rounded-lg border border-border bg-popover shadow-lg">

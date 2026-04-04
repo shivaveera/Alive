@@ -5,6 +5,9 @@
 import "./src/env.js";
 
 /** @type {import("next").NextConfig} */
-const config = {};
+const config = {
+  // Prevent Next.js from bundling Prisma's native binary — it must run as-is
+  serverExternalPackages: ["@prisma/client", "prisma"],
+};
 
 export default config;

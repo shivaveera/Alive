@@ -1,5 +1,6 @@
 import type { PrismaClient } from "../../../generated/prisma";
 import { db } from "../db";
+import { getProjectFeatureMap } from "../engine/featureRuntime";
 import { loadApiKeysFromDB } from "../lib/apiKeyLoader";
 import { startRun } from "./runService";
 
@@ -51,6 +52,7 @@ async function pollDueHeartbeats(prisma: PrismaClient) {
         name: true,
         lastHeartbeatAt: true,
         heartbeatIntervalMinutes: true,
+        createdAt: true,
       },
       orderBy: { updatedAt: "desc" },
     });
@@ -59,7 +61,7 @@ async function pollDueHeartbeats(prisma: PrismaClient) {
       const intervalMs = (project.heartbeatIntervalMinutes || 30) * 60_000;
       const dueAt = project.lastHeartbeatAt
         ? project.lastHeartbeatAt.getTime() + intervalMs
-        : 0;
+        : project.createdAt.getTime() + intervalMs;
 
       if (Date.now() < dueAt) {
         continue;
@@ -179,6 +181,17 @@ export async function triggerProjectHeartbeat(
 
   if (!options.manual && !project.heartbeatEnabled) {
     return { triggered: false, reason: "Heartbeat is disabled for this project." };
+  }
+
+  // Automatic (non-manual) heartbeat runs require the "autonomous-mode" feature flag.
+  // This prevents unintended background agent activity on projects that haven't explicitly
+  // opted in. Manual triggers (e.g. from the UI) bypass this check so operators can always
+  // fire a one-off heartbeat regardless of feature state.
+  if (!options.manual) {
+    const features = await getProjectFeatureMap(prisma, projectId);
+    if (!features["autonomous-mode"]) {
+      return { triggered: false, reason: "Autonomous mode is disabled for this project." };
+    }
   }
 
   if (project.runs.length > 0) {

@@ -5,6 +5,8 @@ import { GeminiProvider } from "./gemini";
 import { DeepSeekProvider } from "./deepseek";
 import { MistralProvider } from "./mistral";
 import { DashScopeProvider } from "./dashscope";
+import { MoonshotProvider } from "./moonshot";
+import { TestProvider } from "./test";
 
 export const PROVIDER_CONFIGS = {
   anthropic: {
@@ -34,8 +36,13 @@ export const PROVIDER_CONFIGS = {
   },
   dashscope: {
     name: "Alibaba DashScope",
-    description: "Qwen, GLM, Kimi K2.5, MiniMax via Coding Plan",
+    description: "Qwen, GLM, MiniMax via Coding Plan",
     factory: (key: string) => new DashScopeProvider(key),
+  },
+  moonshot: {
+    name: "Moonshot (Kimi)",
+    description: "Kimi K2.5, Kimi K2 Thinking — Moonshot AI",
+    factory: (key: string) => new MoonshotProvider(key),
   },
 } as const;
 
@@ -44,6 +51,10 @@ export type ProviderId = keyof typeof PROVIDER_CONFIGS;
 const providerCache = new Map<string, AIProvider>();
 
 export function getProvider(providerId: ProviderId, apiKey: string): AIProvider {
+  if (process.env.AO_TEST_MODE === "1") {
+    return new TestProvider(apiKey, providerId);
+  }
+
   const cacheKey = `${providerId}:${apiKey.slice(0, 8)}`;
   const cached = providerCache.get(cacheKey);
   if (cached) return cached;

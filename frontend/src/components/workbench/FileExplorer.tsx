@@ -4,8 +4,8 @@ import { FileTree, type FileNode as FileTreeNode } from "@/components/ui/file-tr
 import ContributorsTable, {
   type FileContributionRow,
 } from "@/components/ui/ruixen-contributors-table";
-import { trpcQuery } from "@/lib/api";
-import { Loader2 } from "lucide-react";
+import { trpcQuery, trpcMutation } from "@/lib/api";
+import { ChevronRight, Loader2, FolderPlus } from "lucide-react";
 
 type TreeNode = {
   name: string;
@@ -295,6 +295,10 @@ export function FileExplorer({
   const [folderPreviewCache, setFolderPreviewCache] = useState<Record<string, FolderPreviewFile[]>>({});
   const [folderPreviewVisibleCounts, setFolderPreviewVisibleCounts] = useState<Record<string, number>>({});
   const [folderPreviewLoadingPaths, setFolderPreviewLoadingPaths] = useState<Record<string, boolean>>({});
+  const [showStagedChanges, setShowStagedChanges] = useState(false);
+  const [showArtifacts, setShowArtifacts] = useState(false);
+  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
 
   const { data: tree, isLoading: treeLoading, error: treeError } = useQuery({
     queryKey: ["workspace-folder", projectId, ""],
@@ -549,8 +553,51 @@ export function FileExplorer({
     : null;
 
   return (
-    <div className="flex h-full">
-      <div className="w-[320px] overflow-y-auto border-r border-border p-3 scrollbar-thin">
+    <div className="flex flex-col md:flex-row h-full">
+      <div className="w-full md:w-[320px] overflow-y-auto border-b md:border-b-0 md:border-r border-border scrollbar-thin max-h-[40vh] md:max-h-none">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-border">
+          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">explorer</span>
+          <button
+            onClick={() => setIsCreatingFolder(true)}
+            className="flex items-center justify-center w-5 h-5 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+            title="New folder"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        {isCreatingFolder && (
+          <div className="px-3 py-2 border-b border-border flex items-center gap-2">
+            <FolderPlus className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+            <input
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={async (e) => {
+                if (e.key === 'Enter' && newFolderName.trim()) {
+                  try {
+                    const parentPath = selectedEntry?.type === 'folder' ? selectedEntry.path : '';
+                    const fullPath = parentPath ? `${parentPath}/${newFolderName.trim()}` : newFolderName.trim();
+                    await trpcMutation('workspace.createFolder', {
+                      projectId,
+                      folderPath: fullPath,
+                    });
+                    setIsCreatingFolder(false);
+                    setNewFolderName('');
+                    queryClient.invalidateQueries({ queryKey: ["workspace-folder", projectId] });
+                  } catch (err) {
+                    console.error('Failed to create folder:', err);
+                  }
+                } else if (e.key === 'Escape') {
+                  setIsCreatingFolder(false);
+                  setNewFolderName('');
+                }
+              }}
+              placeholder="folder name"
+              className="flex-1 text-xs bg-transparent border border-border rounded px-2 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
+            />
+          </div>
+        )}
+        <div className="p-3">
         {rawRootTree.length === 0 ? (
           <div className="px-4 py-8 text-xs text-muted-foreground text-center">
             {!workspaceConnected
@@ -582,6 +629,7 @@ export function FileExplorer({
             }}
           />
         )}
+        </div>
       </div>
 
       <div className="flex flex-1 flex-col overflow-hidden">
@@ -690,35 +738,69 @@ export function FileExplorer({
           )}
         </div>
 
-        <div className="space-y-4 border-t border-border bg-card/30 p-4">
-          <ContributorsTable
-            data={contributionRows}
-            selectedPath={selectedEntry?.path ?? null}
-            title="Staged Run Changes"
-            description="Real files written into an agent run workspace and tracked for approval/promotion."
-            emptyMessage="No staged run changes match this selection yet."
-            onPreview={(filePath) =>
-              setSelectedEntry({
-                path: filePath,
-                type: "file",
-                name: filePath.split("/").at(-1) ?? filePath,
-              })
-            }
-          />
-          <ContributorsTable
-            data={artifactRows}
-            selectedPath={selectedEntry?.path ?? null}
-            title="Conversation Artifacts"
-            description="File blocks proposed in chat replies. These explain chat-generated files that are not yet staged in a run workspace."
-            emptyMessage="No chat-generated file artifacts match this selection yet."
-            onPreview={(filePath) =>
-              setSelectedEntry({
-                path: filePath,
-                type: "file",
-                name: filePath.split("/").at(-1) ?? filePath,
-              })
-            }
-          />
+        <div className="border-t border-border">
+          <button
+            onClick={() => setShowStagedChanges(!showStagedChanges)}
+            className="flex items-center justify-between w-full px-4 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-card/50 transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showStagedChanges ? 'rotate-90' : ''}`} />
+              <span>Staged Run Changes</span>
+              {contributionRows.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px]">{contributionRows.length}</span>
+              )}
+            </div>
+          </button>
+          {showStagedChanges && (
+            <div className="px-4 pb-4">
+              <ContributorsTable
+                data={contributionRows}
+                selectedPath={selectedEntry?.path ?? null}
+                title="Staged Run Changes"
+                description="Real files written into an agent run workspace and tracked for approval/promotion."
+                emptyMessage="No staged run changes match this selection yet."
+                onPreview={(filePath) =>
+                  setSelectedEntry({
+                    path: filePath,
+                    type: "file",
+                    name: filePath.split("/").at(-1) ?? filePath,
+                  })
+                }
+              />
+            </div>
+          )}
+        </div>
+        <div className="border-t border-border">
+          <button
+            onClick={() => setShowArtifacts(!showArtifacts)}
+            className="flex items-center justify-between w-full px-4 py-2.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-card/50 transition-colors"
+          >
+            <div className="flex items-center gap-2">
+              <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showArtifacts ? 'rotate-90' : ''}`} />
+              <span>Conversation Artifacts</span>
+              {artifactRows.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px]">{artifactRows.length}</span>
+              )}
+            </div>
+          </button>
+          {showArtifacts && (
+            <div className="px-4 pb-4">
+              <ContributorsTable
+                data={artifactRows}
+                selectedPath={selectedEntry?.path ?? null}
+                title="Conversation Artifacts"
+                description="File blocks proposed in chat replies. These explain chat-generated files that are not yet staged in a run workspace."
+                emptyMessage="No chat-generated file artifacts match this selection yet."
+                onPreview={(filePath) =>
+                  setSelectedEntry({
+                    path: filePath,
+                    type: "file",
+                    name: filePath.split("/").at(-1) ?? filePath,
+                  })
+                }
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

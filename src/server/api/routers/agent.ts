@@ -1,6 +1,12 @@
 import { z } from "zod";
-import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { createTRPCRouter, publicProcedure, TRPCError } from "~/server/api/trpc";
 import { AGENT_ROLES, generateSystemPrompt } from "~/server/engine/agentRoles";
+
+const agentNameSchema = z
+  .string()
+  .trim()
+  .min(1, "Agent name is required.")
+  .max(120, "Agent name must be 120 characters or fewer.");
 
 export const agentRouter = createTRPCRouter({
   getRoles: publicProcedure.query(() => {
@@ -25,7 +31,7 @@ export const agentRouter = createTRPCRouter({
     .input(
       z.object({
         projectId: z.string(),
-        name: z.string().min(1),
+        name: agentNameSchema,
         role: z.string(),
         provider: z.string(),
         model: z.string(),
@@ -35,6 +41,12 @@ export const agentRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const roleTemplate = AGENT_ROLES.find((r) => r.role === input.role);
+      if (!roleTemplate) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: `Unknown agent role "${input.role}".`,
+        });
+      }
       const project = await ctx.db.project.findUniqueOrThrow({
         where: { id: input.projectId },
       });
@@ -66,7 +78,7 @@ export const agentRouter = createTRPCRouter({
         projectId: z.string(),
         agents: z.array(
           z.object({
-            name: z.string(),
+            name: agentNameSchema,
             role: z.string(),
             provider: z.string(),
             model: z.string(),
@@ -84,6 +96,12 @@ export const agentRouter = createTRPCRouter({
       for (let i = 0; i < input.agents.length; i++) {
         const agentInput = input.agents[i]!;
         const roleTemplate = AGENT_ROLES.find((r) => r.role === agentInput.role);
+        if (!roleTemplate) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: `Unknown agent role "${agentInput.role}".`,
+          });
+        }
 
         const agent = await ctx.db.agent.create({
           data: {

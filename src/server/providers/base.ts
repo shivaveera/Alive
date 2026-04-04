@@ -22,6 +22,8 @@ export interface SendMessageOptions {
   maxTokens?: number;
   temperature?: number;
   systemPrompt?: string;
+  /** Optional abort signal for cancellation support. */
+  signal?: AbortSignal;
 }
 
 export interface AIProvider {
@@ -66,6 +68,7 @@ export interface ToolResult {
 export interface SendMessageWithToolsOptions extends SendMessageOptions {
   tools?: ToolDefinition[];
   toolResults?: ToolResult[];
+  previousToolCalls?: ToolCall[];
 }
 
 export interface ToolCallResponse {
@@ -158,8 +161,12 @@ export function classifyAIError(error: unknown, provider: string, model?: string
   if (/parse|json|unexpected token|invalid response|malformed/i.test(msg)) {
     return { type: "api.invalid-response", provider, model, message: `${provider} returned an invalid response.`, retryable: true, statusCode };
   }
+  // Unsupported request parameters / shape
+  if (/unsupported parameter|unknown parameter|invalid parameter/i.test(msg)) {
+    return { type: "api.error", provider, model, message: msg, retryable: false, statusCode };
+  }
   // Model-specific errors
-  if (/model.*not found|model.*unavailable|does not exist|not supported/i.test(msg)) {
+  if (/model.*not found|model.*unavailable|model.*does not exist|model.*not supported|The model .* does not exist/i.test(msg)) {
     return { type: "model.error", provider, model, message: `Model "${model ?? "unknown"}" is not available on ${provider}.`, retryable: false, statusCode };
   }
   // Server errors

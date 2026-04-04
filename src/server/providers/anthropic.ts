@@ -29,13 +29,14 @@ export class AnthropicProvider implements ToolCallableProvider {
       .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const response = await this.client.messages.create({
         model: options.model,
         max_tokens: options.maxTokens ?? 4096,
         temperature: options.temperature,
         system: systemPrompt,
         messages,
-      });
+      }, requestOpts);
 
       const textBlock = response.content.find((b) => b.type === "text");
       return textBlock?.text ?? "";
@@ -57,7 +58,7 @@ export class AnthropicProvider implements ToolCallableProvider {
         temperature: options.temperature,
         system: systemPrompt,
         messages,
-      });
+      }, options.signal ? { signal: options.signal } : undefined);
 
       for await (const event of stream) {
         if (
@@ -108,6 +109,7 @@ export class AnthropicProvider implements ToolCallableProvider {
     }));
 
     try {
+      const requestOpts = options.signal ? { signal: options.signal } : undefined;
       const response = await this.client.messages.create({
         model: options.model,
         max_tokens: options.maxTokens ?? 4096,
@@ -115,7 +117,7 @@ export class AnthropicProvider implements ToolCallableProvider {
         system: systemPrompt,
         messages,
         ...(tools.length > 0 ? { tools } : {}),
-      });
+      }, requestOpts);
 
       // Extract text and tool calls from response
       let text = "";

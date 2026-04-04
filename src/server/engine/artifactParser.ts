@@ -23,7 +23,6 @@ export function parseArtifactsFromMessage(content: string): ParsedArtifact[] {
   // Match fenced code blocks: ```lang:path or ```lang\n// path
   const codeBlockRegex = /```(\w+)?(?::([^\n]+))?\n([\s\S]*?)```/g;
   let match: RegExpExecArray | null;
-  let untitledCount = 0;
 
   while ((match = codeBlockRegex.exec(content)) !== null) {
     const langHint = match[1] ?? "";
@@ -53,11 +52,10 @@ export function parseArtifactsFromMessage(content: string): ParsedArtifact[] {
       }
     }
 
-    // Priority 4: fallback — generate name from language
+    // Skip code blocks without a detectable file path — these are explanatory
+    // snippets (API examples, JSON schemas, etc.), not files to write.
     if (!filePath) {
-      untitledCount++;
-      const ext = (language && LANG_EXTENSIONS[language]) ?? "txt";
-      filePath = `untitled-${untitledCount}.${ext}`;
+      continue;
     }
 
     // Clean the path

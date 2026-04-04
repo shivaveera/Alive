@@ -6,6 +6,8 @@ export interface ToolExecutionContext {
   projectId: string;
   runId?: string;
   sessionId?: string;
+  /** Optional abort signal for cancellation support. */
+  signal?: AbortSignal;
 }
 
 export interface ToolHandler {

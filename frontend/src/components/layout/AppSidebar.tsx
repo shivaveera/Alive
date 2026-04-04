@@ -1,4 +1,4 @@
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useState, useMemo } from "react";
 import {
   Plus,
@@ -6,6 +6,8 @@ import {
   Sparkles,
   Bot,
   FolderOpen,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { PixelAgentOffice } from "@/components/pixel-office";
 import type { AgentVisualState } from "@/components/pixel-office";
@@ -34,6 +36,13 @@ import { useToast } from "@/hooks/use-toast";
 
 const PROVIDERS = ["anthropic", "openai", "gemini", "deepseek", "mistral", "dashscope"] as const;
 
+function providerLabel(provider: (typeof PROVIDERS)[number] | string) {
+  if (provider === "dashscope") {
+    return "Qwen / GLM / Kimi / MiniMax";
+  }
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
 type AgentForm = {
   name: string;
   role: string;
@@ -48,8 +57,9 @@ const defaultForm: AgentForm = {
   model: "",
 };
 
-export function AppSidebar() {
+export function AppSidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
   const location = useLocation();
+  const navigate = useNavigate();
   const { id: activeProjectId } = useParams();
   const isActive = (path: string) => location.pathname === path;
   const isProjectActive = (id: string) =>
@@ -63,6 +73,15 @@ export function AppSidebar() {
   const [editingAgent, setEditingAgent] = useState<{ id: string } & AgentForm | null>(null);
   const [form, setForm] = useState<AgentForm>(defaultForm);
   const [submitting, setSubmitting] = useState(false);
+
+  const [showOffice, setShowOffice] = useState(() => {
+    try { return localStorage.getItem('ao-show-office') !== 'false'; } catch { return true; }
+  });
+  const toggleOffice = () => {
+    const next = !showOffice;
+    setShowOffice(next);
+    localStorage.setItem('ao-show-office', String(next));
+  };
 
   const { data: availableModels = [], isLoading: modelsLoading } = useQuery({
     queryKey: ['models-by-provider', form.provider],
@@ -105,6 +124,10 @@ export function AppSidebar() {
   const handleOpenAddAgent = () => {
     setForm({ ...defaultForm });
     setAddAgentOpen(true);
+  };
+
+  const handleOpenNewProject = () => {
+    navigate("/", { state: { openCreateProject: true } });
   };
 
   const handleAddAgent = async (e: React.FormEvent) => {
@@ -201,7 +224,12 @@ export function AppSidebar() {
 
       {/* New Project */}
       <div className="px-3 pt-4 pb-2">
-        <Button variant="outline" className="w-full justify-start gap-2 h-9 text-sm border-sidebar-border text-sidebar-foreground hover:text-foreground hover:bg-sidebar-accent">
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full justify-start gap-2 h-9 text-sm border-sidebar-border text-sidebar-foreground hover:text-foreground hover:bg-sidebar-accent"
+          onClick={handleOpenNewProject}
+        >
           <Plus className="w-4 h-4" />
           New Project
         </Button>
@@ -219,11 +247,12 @@ export function AppSidebar() {
             <Link
               key={project.id}
               to={`/project/${project.id}`}
+              onClick={() => onNavigate?.()}
               className={cn(
-                "flex items-center gap-2.5 px-2.5 py-2 rounded-md text-sm transition-colors",
+                "flex items-center gap-2.5 px-2.5 py-2.5 rounded-md text-sm transition-colors",
                 isProjectActive(project.id)
-                  ? "bg-sidebar-accent text-foreground"
-                  : "text-sidebar-foreground hover:text-foreground hover:bg-sidebar-accent/50"
+                  ? "bg-sidebar-accent text-foreground border-l-2 border-l-primary"
+                  : "text-sidebar-foreground hover:text-foreground hover:bg-sidebar-accent/50 border-l-2 border-l-transparent"
               )}
             >
               <FolderOpen className="w-4 h-4 shrink-0 opacity-60" />
@@ -248,25 +277,49 @@ export function AppSidebar() {
             <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               Agents ({activeProject.agents.length})
             </span>
-            <button
-              onClick={handleOpenAddAgent}
-              className="flex items-center justify-center w-4 h-4 rounded text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors"
-              title="Add agent"
-              type="button"
-            >
-              <Plus className="w-3 h-3" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={toggleOffice}
+                className="flex items-center justify-center w-4 h-4 rounded text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors"
+                title={showOffice ? "Hide live office" : "Show live office"}
+                type="button"
+              >
+                {showOffice ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              </button>
+              <button
+                onClick={handleOpenAddAgent}
+                className="flex items-center justify-center w-4 h-4 rounded text-muted-foreground hover:text-foreground hover:bg-sidebar-accent transition-colors"
+                title="Add agent"
+                type="button"
+              >
+                <Plus className="w-3 h-3" />
+              </button>
+            </div>
           </div>
-          <PixelAgentOffice
-            agents={activeProject.agents.map((a): AgentVisualState => ({
-              id: a.id,
-              name: a.name,
-              role: a.role,
-              status: (a.status === 'active' ? 'writing' : a.status === 'idle' || a.status === 'Ready' ? 'idle' : a.status) as AgentVisualState['status'],
-            }))}
-            className="flex-1 min-h-0"
-            zoom={3}
-          />
+          {showOffice ? (
+            <PixelAgentOffice
+              agents={activeProject.agents.map((a): AgentVisualState => ({
+                id: a.id,
+                name: a.name,
+                role: a.role,
+                status: (a.status === 'active' ? 'writing' : a.status === 'idle' || a.status === 'Ready' ? 'idle' : a.status) as AgentVisualState['status'],
+              }))}
+              className="flex-1 min-h-0"
+              zoom={3}
+            />
+          ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto px-3 py-1 space-y-0.5">
+              {activeProject.agents.map((a) => (
+                <div key={a.id} className="flex items-center gap-2 py-1.5 px-2 rounded text-xs">
+                  <div className={`w-1.5 h-1.5 rounded-full ${
+                    a.status === 'active' ? 'bg-emerald-500' : 'bg-zinc-500'
+                  }`} />
+                  <span className="text-foreground truncate">{a.name}</span>
+                  <span className="text-muted-foreground ml-auto truncate text-[10px]">{a.role}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -338,7 +391,7 @@ export function AppSidebar() {
                 <SelectContent>
                   {PROVIDERS.map((p) => (
                     <SelectItem key={p} value={p}>
-                      {p === 'dashscope' ? 'DashScope (Qwen/GLM/Kimi/MiniMax)' : p.charAt(0).toUpperCase() + p.slice(1)}
+                      {providerLabel(p)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -423,7 +476,7 @@ export function AppSidebar() {
                   <SelectContent>
                     {PROVIDERS.map((p) => (
                       <SelectItem key={p} value={p}>
-                        {p === 'dashscope' ? 'DashScope (Qwen/GLM/Kimi/MiniMax)' : p.charAt(0).toUpperCase() + p.slice(1)}
+                        {providerLabel(p)}
                       </SelectItem>
                     ))}
                   </SelectContent>

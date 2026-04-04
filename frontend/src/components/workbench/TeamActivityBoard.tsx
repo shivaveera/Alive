@@ -1,13 +1,21 @@
 import { useMemo, useState } from "react";
 import {
   Activity, AlertTriangle, Bot, CheckCircle2, ChevronRight, Cpu, FileCode2,
-  Layers3, MessageSquareText, Sparkles, Wrench, XCircle, Zap,
+  Layers3, MessageSquareText, RefreshCw, Sparkles, Wrench, XCircle, Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { trpcMutation } from "@/lib/api";
-import { useQueryClient } from "@tanstack/react-query";
+import { trpcMutation, trpcQuery } from "@/lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -81,9 +89,13 @@ interface TeamActivityBoardProps {
   artifacts?: TeamArtifactRecord[];
   runTitle?: string | null;
   projectId?: string;
+  runId?: string | null;
 }
 
 type AgentWorkStatus = "working" | "blocked" | "queued" | "completed" | "idle" | "error";
+type ProviderModelOption = { id: string; name: string };
+
+const PROVIDERS = ["anthropic", "openai", "gemini", "deepseek", "mistral", "dashscope", "moonshot"] as const;
 
 // ── Helpers ────────────────────────────────────────────────────
 
@@ -147,6 +159,13 @@ function shortModel(model?: string | null) {
   return model.replace(/^(claude-|gpt-|gemini-|deepseek-|mistral-)/, "").slice(0, 20);
 }
 
+function providerLabel(provider: (typeof PROVIDERS)[number] | string) {
+  if (provider === "dashscope") {
+    return "Qwen / GLM / Kimi / MiniMax";
+  }
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
 /** Extract delegation instructions from coordinator plan events */
 function extractDelegation(events: TeamEventRecord[], agentName: string): string | null {
   const planEvents = events.filter((e) => e.type === "coordinator.plan" || e.type === "task.assigned");
@@ -191,8 +210,10 @@ export function TeamActivityBoard({
   artifacts = [],
   runTitle,
   projectId,
+  runId,
 }: TeamActivityBoardProps) {
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [retryingAgentId, setRetryingAgentId] = useState<string | null>(null);
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -235,6 +256,38 @@ export function TeamActivityBoard({
   }, [agents, tasks, events, fileChanges, tests, artifacts]);
 
   const selected = cards.find((c) => c.agent.id === selectedAgentId) ?? null;
+  const selectedProvider = selected?.agent.provider ?? "anthropic";
+  const supportedSelectedProvider = PROVIDERS.includes(selectedProvider as (typeof PROVIDERS)[number])
+    ? selectedProvider
+    : null;
+  const providerOptions = selectedProvider && !PROVIDERS.includes(selectedProvider as (typeof PROVIDERS)[number])
+    ? [selectedProvider, ...PROVIDERS]
+    : [...PROVIDERS];
+
+  const { data: availableModels = [], isLoading: modelsLoading } = useQuery({
+    queryKey: ["team-board-models-by-provider", selectedProvider],
+    queryFn: () => trpcQuery("provider.modelsByProvider", { provider: selectedProvider }),
+    enabled: !!selected && !!supportedSelectedProvider,
+    staleTime: 60000,
+  });
+
+  const modelOptions = useMemo(() => {
+    const normalized = (availableModels as Array<string | { id?: string; name?: string }>).flatMap((model) => {
+      if (typeof model === "string") {
+        return [{ id: model, name: model }];
+      }
+      if (model?.id) {
+        return [{ id: model.id, name: model.name ?? model.id }];
+      }
+      return [];
+    });
+
+    if (selected?.agent.model && !normalized.some((model) => model.id === selected.agent.model)) {
+      normalized.unshift({ id: selected.agent.model, name: selected.agent.model });
+    }
+
+    return normalized;
+  }, [availableModels, selected?.agent.model]);
 
   const summary = useMemo(() => {
     const working = cards.filter((c) => c.status === "working").length;
@@ -264,14 +317,42 @@ export function TeamActivityBoard({
     return lines[0]?.trim().slice(0, 200) ?? null;
   }, [events]);
 
-  const handleModelChange = async (agentId: string, model: string) => {
+  const handleRetryWithModel = async (agentId: string, newProvider: string, newModel: string) => {
+    if (!runId) {
+      toast({ title: "No active run to retry", variant: "destructive" });
+      return;
+    }
+    setRetryingAgentId(agentId);
     try {
-      await trpcMutation("agent.update", { id: agentId, model });
+      await trpcMutation("run.retryAgent", {
+        runId,
+        agentId,
+        newProvider,
+        newModel,
+      });
+      queryClient.invalidateQueries({ queryKey: ["project", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["run-events"] });
+      queryClient.invalidateQueries({ queryKey: ["run-tasks"] });
+      toast({ title: "Agent retrying", description: `Reconnecting with ${newProvider}/${newModel}` });
+    } catch (e: any) {
+      toast({ title: "Retry failed", description: e.message, variant: "destructive" });
+    } finally {
+      setRetryingAgentId(null);
+    }
+  };
+
+  const handleAgentConfigChange = async (agentId: string, updates: { provider?: string; model?: string }) => {
+    try {
+      await trpcMutation("agent.update", { id: agentId, ...updates });
       queryClient.invalidateQueries({ queryKey: ["project", projectId] });
       queryClient.invalidateQueries({ queryKey: ["projects"] });
-      toast({ title: "Model updated" });
+      toast({ title: "Agent configuration updated" });
     } catch (e: any) {
-      toast({ title: "Failed to update model", description: e.message, variant: "destructive" });
+      toast({
+        title: "Failed to update agent configuration",
+        description: e.message,
+        variant: "destructive",
+      });
     }
   };
 
@@ -310,9 +391,9 @@ export function TeamActivityBoard({
       )}
 
       {/* Split panel: table left, detail right */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
         {/* Agent roster table */}
-        <div className={cn("border-r border-border overflow-y-auto scrollbar-thin shrink-0", selected ? "w-[420px]" : "flex-1")}>
+        <div className={cn("border-b md:border-b-0 md:border-r border-border overflow-y-auto scrollbar-thin shrink-0", selected ? "w-full md:w-[420px] max-h-[50vh] md:max-h-none" : "flex-1")}>
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-card/90 backdrop-blur">
               <tr className="border-b border-border text-[10px] uppercase tracking-wider text-muted-foreground">
@@ -415,36 +496,50 @@ export function TeamActivityBoard({
                 </Badge>
               </div>
 
-              {/* Model selector */}
+              {/* Provider & model selector */}
               <div className="rounded-lg border border-border bg-card/50 p-3">
                 <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground mb-2">
                   <Cpu className="w-3.5 h-3.5" />
-                  Model
+                  Model Settings
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground">{selected.agent.provider ?? "anthropic"} /</span>
-                  <select
-                    className="flex-1 rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
-                    value={selected.agent.model ?? ""}
-                    onChange={(e) => handleModelChange(selected.agent.id, e.target.value)}
-                  >
-                    <option value="">Select model</option>
-                    {selected.agent.provider === "anthropic" || !selected.agent.provider ? (
-                      <>
-                        <option value="claude-opus-4-6">claude-opus-4-6</option>
-                        <option value="claude-sonnet-4-6">claude-sonnet-4-6</option>
-                        <option value="claude-haiku-4-5-20251001">claude-haiku-4-5</option>
-                      </>
-                    ) : selected.agent.provider === "openai" ? (
-                      <>
-                        <option value="gpt-5.4-mini">gpt-5.4-mini</option>
-                        <option value="o3">o3</option>
-                        <option value="o1">o1</option>
-                      </>
-                    ) : (
-                      <option value={selected.agent.model ?? ""}>{selected.agent.model ?? "default"}</option>
-                    )}
-                  </select>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Provider</span>
+                    <Select
+                      value={selectedProvider}
+                      onValueChange={(provider) => handleAgentConfigChange(selected.agent.id, { provider, model: "" })}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder="Select provider" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {providerOptions.map((provider) => (
+                          <SelectItem key={provider} value={provider}>
+                            {providerLabel(provider)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Model</span>
+                    <Select
+                      value={selected.agent.model ?? undefined}
+                      onValueChange={(model) => handleAgentConfigChange(selected.agent.id, { model })}
+                      disabled={modelsLoading || (!selected.agent.model && modelOptions.length === 0)}
+                    >
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder={modelsLoading ? "Loading models..." : "Select model"} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {modelOptions.map((model: ProviderModelOption) => (
+                          <SelectItem key={model.id} value={model.id}>
+                            {model.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
                 </div>
               </div>
 
@@ -478,16 +573,66 @@ export function TeamActivityBoard({
                     Errors ({selected.errors.length})
                   </div>
                   <div className="space-y-2">
-                    {selected.errors.map((err, i) => (
-                      <div key={i} className="flex items-start gap-2 text-xs">
-                        <Badge variant="outline" className="text-[9px] px-1 py-0 shrink-0 border-red-500/30 text-red-400">
-                          {err.type.replace("api.", "").replace("model.", "")}
-                        </Badge>
-                        <span className="text-foreground/80 flex-1">{err.message}</span>
-                        <span className="text-muted-foreground shrink-0">{err.time}</span>
-                      </div>
-                    ))}
+                    {selected.errors.map((err, i) => {
+                      const errorLabel: Record<string, string> = {
+                        "model.error": "model",
+                        "api.missing-key": "api key",
+                        "api.rate-limit": "rate limit",
+                        "api.timeout": "timeout",
+                        "api.invalid-response": "bad response",
+                        "api.error": "api",
+                        "run.error": "run",
+                      };
+                      const label = errorLabel[err.type] ?? err.type;
+                      const isModel = err.type === "model.error";
+                      const isKey = err.type === "api.missing-key";
+                      const badgeColor = isModel || isKey
+                        ? "border-amber-500/30 text-amber-400"
+                        : "border-red-500/30 text-red-400";
+                      return (
+                        <div key={i} className="flex items-start gap-2 text-xs">
+                          <Badge variant="outline" className={cn("text-[9px] px-1 py-0 shrink-0", badgeColor)}>
+                            {label}
+                          </Badge>
+                          <span className="text-foreground/80 flex-1">{err.message}</span>
+                          <span className="text-muted-foreground shrink-0">{err.time}</span>
+                        </div>
+                      );
+                    })}
                   </div>
+
+                  {/* Reconnect with different model */}
+                  {runId && (
+                    <div className="mt-3 pt-3 border-t border-red-500/20">
+                      <p className="text-[10px] text-muted-foreground mb-2">Reconnect with a different model:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { provider: "moonshot", model: "kimi-k2.5", label: "Kimi K2.5" },
+                          { provider: "deepseek", model: "deepseek-chat", label: "DeepSeek V3" },
+                          { provider: "dashscope", model: "glm-5", label: "GLM-5" },
+                          { provider: "dashscope", model: "qwen3.5-plus", label: "Qwen 3.5+" },
+                          { provider: "dashscope", model: "qwen3-coder-next", label: "Qwen Coder" },
+                          { provider: "dashscope", model: "MiniMax-M2.5", label: "MiniMax" },
+                          { provider: "openai", model: "gpt-5.4-nano", label: "GPT 5.4 Nano" },
+                          { provider: "anthropic", model: "claude-haiku-4-5-20251001", label: "Haiku 4.5" },
+                        ]
+                          .filter((opt) => !(opt.provider === selected.provider && opt.model === selected.model))
+                          .map((opt) => (
+                            <Button
+                              key={`${opt.provider}-${opt.model}`}
+                              variant="outline"
+                              size="sm"
+                              className="h-6 text-[10px] px-2 border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
+                              disabled={retryingAgentId === selected.id}
+                              onClick={() => handleRetryWithModel(selected.id, opt.provider, opt.model)}
+                            >
+                              <RefreshCw className={cn("w-3 h-3 mr-1", retryingAgentId === selected.id && "animate-spin")} />
+                              {opt.label}
+                            </Button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

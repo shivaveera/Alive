@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createTRPCRouter, publicProcedure } from "~/server/api/trpc";
+import { createTRPCRouter, publicProcedure, TRPCError } from "~/server/api/trpc";
 import { AGENT_ROLES, generateSystemPrompt } from "~/server/engine/agentRoles";
 import type { ProviderId } from "~/server/providers/registry";
 import { triggerProjectHeartbeat } from "~/server/workbench/heartbeatService";
@@ -16,27 +16,83 @@ const STARTER_TEAM = [
 
 const DEFAULT_MODEL_BY_PROVIDER: Record<ProviderId, string> = {
   anthropic: "claude-haiku-4-5-20251001",
-  openai: "gpt-4o-mini",
+  openai: "gpt-5.4-nano",
   gemini: "gemini-2.0-flash",
   deepseek: "deepseek-chat",
   mistral: "mistral-small-latest",
   dashscope: "qwen3.5-plus",
+  moonshot: "kimi-k2.5",
+};
+
+/**
+ * Diverse agent assignments across providers.
+ * Each entry is { provider, model } for one agent slot.
+ * Order: Team Lead, Architect, UI/UX Frontend, Backend, Tester
+ *
+ * Priority: use the best model from each configured provider so every agent
+ * is different. Falls back to single-provider rotation if only one is available.
+ */
+const MULTI_PROVIDER_TEAM: Array<{ provider: ProviderId; model: string }> = [
+  { provider: "dashscope", model: "glm-5" },              // Team Lead — strong reasoning
+  { provider: "dashscope", model: "qwen3.5-plus" },       // Architect — broad knowledge
+  { provider: "moonshot",  model: "kimi-k2.5" },          // UI/UX Frontend — creative + vision
+  { provider: "deepseek",  model: "deepseek-chat" },      // Backend — strong coder
+  { provider: "openai",    model: "gpt-5.4-nano" },       // Tester — reliable QA
+];
+
+/**
+ * Fallback: if only one provider is configured, rotate models within it.
+ */
+const SINGLE_PROVIDER_ROTATION: Partial<Record<ProviderId, string[]>> = {
+  dashscope: ["glm-5", "qwen3.5-plus", "kimi-k2.5", "qwen3-coder-next", "MiniMax-M2.5"],
+  openai: ["gpt-5.4-nano", "gpt-4o-mini", "gpt-4o", "o3-mini", "gpt-5.4-nano"],
+  anthropic: ["claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-sonnet-4-6", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"],
 };
 
 const PROVIDER_PREFERENCE: ProviderId[] = [
+  "dashscope",
+  "moonshot",
+  "deepseek",
   "openai",
   "anthropic",
   "gemini",
-  "deepseek",
   "mistral",
-  "dashscope",
 ];
+
+const projectNameSchema = z
+  .string()
+  .trim()
+  .min(1, "Project name is required.")
+  .max(200, "Project name must be 200 characters or fewer.");
 
 function pickDefaultProvider(configuredProviders: string[]): ProviderId {
   return (
     PROVIDER_PREFERENCE.find((provider) => configuredProviders.includes(provider)) ??
     "openai"
   );
+}
+
+/**
+ * Pick provider+model for each agent slot, mixing providers when multiple are configured.
+ */
+function pickAgentAssignments(
+  configuredProviders: string[],
+): Array<{ provider: ProviderId; model: string }> {
+  const configured = new Set(configuredProviders);
+
+  // Try multi-provider assignments first — use preferred slot if provider is available,
+  // otherwise fall back to any configured provider
+  const fallbackProvider = pickDefaultProvider(configuredProviders);
+  const fallbackRotation = SINGLE_PROVIDER_ROTATION[fallbackProvider];
+
+  return MULTI_PROVIDER_TEAM.map((slot, i) => {
+    if (configured.has(slot.provider)) {
+      return slot;
+    }
+    // Provider not configured — use fallback with rotation
+    const model = fallbackRotation?.[i] ?? DEFAULT_MODEL_BY_PROVIDER[fallbackProvider];
+    return { provider: fallbackProvider, model };
+  });
 }
 
 export const projectRouter = createTRPCRouter({
@@ -83,7 +139,7 @@ export const projectRouter = createTRPCRouter({
   create: publicProcedure
     .input(
       z.object({
-        name: z.string().min(1),
+        name: projectNameSchema,
         description: z.string().optional(),
         context: z.string().optional(),
         sharedMemory: z.string().optional(),
@@ -91,6 +147,15 @@ export const projectRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      // Server-side name validation (belt-and-suspenders beyond Zod schema)
+      const name = input.name.trim();
+      if (!name) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Project name cannot be empty" });
+      }
+      if (name.length > 200) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Project name must be 200 characters or fewer" });
+      }
+
       // Create a default user if none exists
       let user = await ctx.db.user.findFirst();
       if (!user) {
@@ -101,7 +166,7 @@ export const projectRouter = createTRPCRouter({
 
       const project = await ctx.db.project.create({
         data: {
-          name: input.name,
+          name,
           description: input.description,
           context: input.context,
           sharedMemory: input.sharedMemory,
@@ -109,6 +174,14 @@ export const projectRouter = createTRPCRouter({
           userId: user.id,
         },
       });
+
+      // Auto-seed context from description so agents get the project brief
+      if (!input.context && input.description?.trim()) {
+        await ctx.db.project.update({
+          where: { id: project.id },
+          data: { context: input.description.trim() },
+        });
+      }
 
       const configuredProviders = await ctx.db.apiKey.findMany({
         where: {
@@ -118,21 +191,23 @@ export const projectRouter = createTRPCRouter({
         select: { provider: true },
       });
 
-      const starterProvider = pickDefaultProvider(
-        configuredProviders.map((entry) => entry.provider),
-      );
-      const starterModel = DEFAULT_MODEL_BY_PROVIDER[starterProvider];
+      const configuredProviderIds = configuredProviders.map((entry) => entry.provider);
+      const agentAssignments = pickAgentAssignments(configuredProviderIds);
 
       let teamLeadAgentId: string | null = null;
-      for (const starter of STARTER_TEAM) {
+      for (let i = 0; i < STARTER_TEAM.length; i++) {
+        const starter = STARTER_TEAM[i]!;
+        const assignment = agentAssignments[i]!;
+        const agentProvider = assignment.provider;
+        const agentModel = assignment.model;
         const roleTemplate = AGENT_ROLES.find((role) => role.role === starter.role);
         const agent = await ctx.db.agent.create({
           data: {
             projectId: project.id,
             name: starter.name,
             role: starter.role,
-            provider: starterProvider,
-            model: starterModel,
+            provider: agentProvider,
+            model: agentModel,
             systemPrompt: generateSystemPrompt(
               roleTemplate?.systemPromptTemplate ??
                 "You are a helpful AI assistant.",
@@ -181,7 +256,7 @@ export const projectRouter = createTRPCRouter({
     .input(
       z.object({
         id: z.string(),
-        name: z.string().optional(),
+        name: projectNameSchema.optional(),
         description: z.string().optional(),
         context: z.string().optional(),
         sharedMemory: z.string().optional(),
@@ -194,6 +269,17 @@ export const projectRouter = createTRPCRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
+      // Server-side name validation when name is provided
+      if (input.name !== undefined) {
+        const name = input.name.trim();
+        if (!name) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Project name cannot be empty" });
+        }
+        if (name.length > 200) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Project name must be 200 characters or fewer" });
+        }
+      }
+
       const {
         id,
         folderPath,
@@ -209,7 +295,10 @@ export const projectRouter = createTRPCRouter({
           select: { id: true },
         });
         if (!teamLead) {
-          throw new Error("Team lead must be an agent in this project.");
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "Team lead must be an agent in this project.",
+          });
         }
       }
 

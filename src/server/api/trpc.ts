@@ -43,11 +43,9 @@ export const createTRPCContext = async (opts: { headers: Headers }) => {
 const t = initTRPC.context<typeof createTRPCContext>().create({
   transformer: superjson,
   errorFormatter({ shape, error }) {
-    // Wrap plain errors so the real message is surfaced to the client
-    const message =
-      error.code === "INTERNAL_SERVER_ERROR" && error.cause instanceof Error
-        ? error.cause.message
-        : shape.message;
+    const message = error.cause instanceof ZodError
+      ? "Validation failed."
+      : shape.message;
     return {
       ...shape,
       message,

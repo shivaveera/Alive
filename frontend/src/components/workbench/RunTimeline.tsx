@@ -1,15 +1,15 @@
-import AgentPlan, {
-  type AgentPlanSubtask,
-  type AgentPlanTask,
-} from "@/components/ui/agent-plan";
 import type { TimelineEvent } from "@/lib/mock-data";
 import { cn } from "@/lib/utils";
 import {
   Activity,
+  CheckCircle2,
+  Circle,
   FlaskConical,
   GitCompare,
   ListTodo,
+  Loader2,
   MessageSquare,
+  XCircle,
 } from "lucide-react";
 
 const typeIcons = {
@@ -46,120 +46,127 @@ interface RunTimelineProps {
   tasks?: RunTaskRecord[];
 }
 
-function mapTaskStatus(status: string) {
-  if (status === "completed" || status === "done") {
-    return "completed";
+const AGENT_COLORS = [
+  "#3b82f6", // blue
+  "#8b5cf6", // violet
+  "#f59e0b", // amber
+  "#10b981", // emerald
+  "#ef4444", // red
+  "#ec4899", // pink
+  "#06b6d4", // cyan
+  "#f97316", // orange
+];
+
+function getAgentColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = name.charCodeAt(i) + ((hash << 5) - hash);
   }
-  if (status === "in-progress" || status === "running") {
-    return "in-progress";
-  }
-  if (status === "review-needed" || status === "needs-attention") {
-    return "need-help";
-  }
-  if (status === "failed") {
-    return "failed";
-  }
+  return AGENT_COLORS[Math.abs(hash) % AGENT_COLORS.length]!;
+}
+
+function normalizeStatus(status?: string): string {
+  if (!status) return "pending";
+  const s = status.toLowerCase();
+  if (s === "completed" || s === "done" || s === "no-changes") return "completed";
+  if (s === "running" || s === "in-progress") return "working";
+  if (s === "failed" || s === "review-needed" || s === "needs-attention") return "failed";
   return "pending";
 }
 
-function mapPriority(priority?: number | null) {
-  if ((priority ?? 0) >= 3) {
-    return "high";
-  }
-  if ((priority ?? 0) >= 2) {
-    return "medium";
-  }
-  return "low";
-}
-
-function deriveGroupStatus(subtasks: AgentPlanSubtask[]) {
-  if (subtasks.some((task) => task.status === "failed")) {
-    return "failed";
-  }
-  if (subtasks.some((task) => task.status === "need-help")) {
-    return "need-help";
-  }
-  if (subtasks.some((task) => task.status === "in-progress")) {
-    return "in-progress";
-  }
-  if (subtasks.length > 0 && subtasks.every((task) => task.status === "completed")) {
-    return "completed";
-  }
-  return "pending";
-}
-
-function toAgentPlanTasks(tasks: RunTaskRecord[]) {
-  const grouped = new Map<string, AgentPlanTask>();
-
+function groupTasksByAgent(tasks: RunTaskRecord[]): Record<string, { color: string; tasks: RunTaskRecord[] }> {
+  const groups: Record<string, { color: string; tasks: RunTaskRecord[] }> = {};
   for (const task of tasks) {
-    const agentKey = task.agent?.id ?? "unassigned";
-    const existing = grouped.get(agentKey);
-    const subtask: AgentPlanSubtask = {
-      id: task.id,
-      title: task.title,
-      description: [
-        task.description?.trim(),
-        task.session?.latestTask?.trim()
-          ? `Session task: ${task.session.latestTask.trim()}`
-          : null,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-      status: mapTaskStatus(task.status),
-      priority: mapPriority(task.priority),
-      tools: [
-        task.assignedBy ? `Assigned by ${task.assignedBy}` : null,
-        task.session?.lastChangedFile
-          ? `File ${task.session.lastChangedFile}`
-          : null,
-        task.session?.status ? `Session ${task.session.status}` : null,
-      ].filter(Boolean) as string[],
-    };
-
-    if (existing) {
-      existing.subtasks.push(subtask);
-      existing.status = deriveGroupStatus(existing.subtasks);
-      if (subtask.priority === "high") {
-        existing.priority = "high";
-      } else if (
-        subtask.priority === "medium" &&
-        existing.priority !== "high"
-      ) {
-        existing.priority = "medium";
-      }
-      continue;
+    const agentName = task.agent?.name ?? "Unassigned";
+    if (!groups[agentName]) {
+      groups[agentName] = {
+        color: task.agent?.color ?? getAgentColor(agentName),
+        tasks: [],
+      };
     }
-
-    grouped.set(agentKey, {
-      id: agentKey,
-      title: task.agent?.name ?? "Unassigned",
-      description: task.agent?.role ?? "Run task group",
-      status: subtask.status,
-      priority: subtask.priority,
-      level: 0,
-      dependencies: [],
-      subtasks: [subtask],
-    });
+    groups[agentName].tasks.push(task);
   }
-
-  return [...grouped.values()];
+  return groups;
 }
 
 export function RunTimeline({ events, tasks = [] }: RunTimelineProps) {
-  const plannedTasks = toAgentPlanTasks(tasks);
+  const tasksByAgent = groupTasksByAgent(tasks);
+  const hasAgentTasks = Object.keys(tasksByAgent).length > 0;
 
   return (
     <div className="h-full overflow-y-auto px-6 py-6 scrollbar-thin">
       <div className="space-y-6">
-        {plannedTasks.length > 0 && (
+        {hasAgentTasks && (
           <section className="space-y-3">
             <div>
               <h3 className="text-sm font-medium text-foreground">Agent Plan</h3>
               <p className="text-xs text-muted-foreground">
-                Live grouped run tasks by agent, with expandable task detail.
+                Task checklist grouped by agent.
               </p>
             </div>
-            <AgentPlan tasks={plannedTasks} interactive={false} className="p-0" />
+            <div className="space-y-4">
+              {Object.entries(tasksByAgent).map(([agentName, group]) => {
+                const completedCount = group.tasks.filter(
+                  (t) => normalizeStatus(t.status) === "completed",
+                ).length;
+                return (
+                  <div
+                    key={agentName}
+                    className="rounded-lg border border-border bg-card/30 overflow-hidden"
+                  >
+                    <div className="flex items-center justify-between px-4 py-2.5 bg-card/50 border-b border-border">
+                      <div className="flex items-center gap-2">
+                        <div
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: group.color }}
+                        />
+                        <span className="text-sm font-medium text-foreground">
+                          {agentName}
+                        </span>
+                      </div>
+                      <span className="text-xs text-muted-foreground">
+                        {completedCount}/{group.tasks.length} done
+                      </span>
+                    </div>
+                    <div className="divide-y divide-border/50">
+                      {group.tasks.map((task, i) => {
+                        const status = normalizeStatus(task.status);
+                        return (
+                          <div
+                            key={task.id || i}
+                            className="flex items-start gap-3 px-4 py-2.5"
+                          >
+                            <div className="mt-0.5 shrink-0">
+                              {status === "completed" ? (
+                                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                              ) : status === "working" ? (
+                                <Loader2 className="w-4 h-4 text-sky-500 animate-spin" />
+                              ) : status === "failed" ? (
+                                <XCircle className="w-4 h-4 text-red-500" />
+                              ) : (
+                                <Circle className="w-4 h-4 text-zinc-500" />
+                              )}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <p
+                                className={cn(
+                                  "text-sm",
+                                  status === "completed"
+                                    ? "text-muted-foreground line-through"
+                                    : "text-foreground",
+                                )}
+                              >
+                                {task.title || task.description || `Task ${i + 1}`}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </section>
         )}
 

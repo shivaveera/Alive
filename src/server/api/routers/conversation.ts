@@ -9,6 +9,8 @@ import { getAgentRankings } from "~/server/engine/scoring";
 import type { ProviderId } from "~/server/providers/registry";
 import type { ChatMessage } from "~/server/providers/base";
 import { persistAgentResponse, touchConversation } from "~/server/engine/postProcess";
+import { parseArtifactsFromMessage } from "~/server/engine/artifactParser";
+import { validateWorkspacePath, writeArtifactsToSession } from "~/server/workbench/workspaceService";
 import { loadApiKeysFromDB } from "~/server/lib/apiKeyLoader";
 import {
   buildConversationPromptMessages,
@@ -90,8 +92,20 @@ export const conversationRouter = createTRPCRouter({
               id: true,
               context: true,
               sharedMemory: true,
+              workspaceStatus: true,
+              folderPath: true,
               teamLeadAgentId: true,
               teamLead: { select: { name: true } },
+              agents: {
+                select: {
+                  id: true,
+                  name: true,
+                  role: true,
+                  provider: true,
+                  model: true,
+                },
+                orderBy: { createdAt: "asc" },
+              },
             },
           },
         },
@@ -119,6 +133,9 @@ export const conversationRouter = createTRPCRouter({
       );
 
       const responses: Array<{ agentId: string; agentName: string; content: string }> = [];
+      const teamRoster = conversation.project.agents
+        .map((agent) => `- ${agent.name} (${agent.role}, ${agent.provider}/${agent.model})`)
+        .join("\n");
 
       // Send to each targeted agent
       for (const agentId of targetAgentIds) {
@@ -162,6 +179,18 @@ export const conversationRouter = createTRPCRouter({
             isTeamLead: agent.id === conversation.project.teamLeadAgentId,
             teamLeadName: conversation.project.teamLead?.name ?? null,
           });
+          const liveProjectBrief = [
+            "ACTIVE TEAM ROSTER:",
+            teamRoster || "- No agents configured",
+            "",
+            "WORKSPACE:",
+            `- Status: ${conversation.project.workspaceStatus ?? "unconfigured"}`,
+            `- Root: ${conversation.project.folderPath ?? "not connected"}`,
+            "",
+            "IMPORTANT:",
+            "- Use exact teammate names when assigning or referring to agents.",
+            "- Do not invent agents, files, or project structure that are not present in the current project state unless explicitly creating them.",
+          ].join("\n");
 
           const startTime = Date.now();
           const response = await sendMessageToAgent(
@@ -170,7 +199,7 @@ export const conversationRouter = createTRPCRouter({
               status: "thinking",
               provider: agent.provider as ProviderId,
               model: agent.model,
-              systemPrompt: runtimePrompt,
+              systemPrompt: `${runtimePrompt}\n\n${liveProjectBrief}`,
               apiKey,
             },
             messages,
@@ -185,6 +214,17 @@ export const conversationRouter = createTRPCRouter({
             content: response,
             responseTimeMs,
           });
+
+          // Auto-write artifacts to workspace if connected
+          const artifacts = parseArtifactsFromMessage(response);
+          if (artifacts.length > 0 && conversation.project.folderPath) {
+            const workspace = await validateWorkspacePath(conversation.project.folderPath);
+            if (workspace.status === "connected" && workspace.rootPath) {
+              await writeArtifactsToSession(workspace.rootPath, response).catch(e =>
+                console.warn("[chat] artifact write failed:", e),
+              );
+            }
+          }
 
           responses.push({ agentId, agentName: agent.name, content: response });
         } catch (e) {

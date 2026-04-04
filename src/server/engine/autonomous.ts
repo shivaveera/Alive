@@ -19,6 +19,8 @@ interface AutonomousProgress {
   round: number;
   totalRounds: number;
   currentAgent: string | null;
+  /** Names of agents currently executing in parallel. */
+  activeAgents: string[];
   status: "running" | "paused" | "completed" | "error";
   log: Array<{ timestamp: string; agent: string; phase: string; summary: string }>;
 }
@@ -77,6 +79,7 @@ export async function runAutonomousBuild(
     round: 0,
     totalRounds: maxRounds,
     currentAgent: null,
+    activeAgents: [],
     status: "running",
     log: [],
   };
@@ -245,32 +248,35 @@ Respond with:
       }));
     }
 
-    // ── Execute delegated tasks ──
+    // ── Execute delegated tasks in parallel ──
     progress.phase = `sprint-${round}-execution`;
+    progress.currentAgent = null;
+    progress.activeAgents = [];
     notify();
 
-    for (const delegation of delegations) {
+    // Snapshot history once before parallel dispatch — all agents see same state
+    const sprintHistory = await getHistory();
+
+    const sprintPromises = delegations.map(async (delegation) => {
       const agent = teamAgents.find(
         (a) => a.name.toLowerCase() === delegation.agentName.toLowerCase(),
       );
-      if (!agent) continue;
+      if (!agent) return;
 
       const agentKey = apiKeys[agent.provider];
-      if (!agentKey) continue;
+      if (!agentKey) return;
 
-      progress.currentAgent = agent.name;
+      progress.activeAgents.push(agent.name);
       notify();
 
       await db.agent.update({ where: { id: agent.id }, data: { status: "thinking" } });
 
       try {
-        const recentHistory = await getHistory();
-
         const taskPrompt = `You are ${agent.name} (${agent.role}) on a development team led by ${leadAgent.name}.
 This is Sprint ${round} of ${maxRounds} in an AUTONOMOUS BUILD — no user input, just build.
 
 FULL BUILD HISTORY:
-${recentHistory}
+${sprintHistory}
 
 YOUR TASK FROM THE LEAD:
 "${delegation.task}"
@@ -310,8 +316,12 @@ IMPORTANT RULES:
         await saveMsg(agent.id, errMsg, "auto-delegation-error", leadAgent.id);
       } finally {
         await db.agent.update({ where: { id: agent.id }, data: { status: "idle" } });
+        progress.activeAgents = progress.activeAgents.filter((n) => n !== agent.name);
+        notify();
       }
-    }
+    });
+
+    await Promise.allSettled(sprintPromises);
 
     // ── SR Dev sprint review ──
     progress.phase = `sprint-${round}-review`;

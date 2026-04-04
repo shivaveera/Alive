@@ -4,7 +4,10 @@ import path from "path";
 import { componentTagger } from "lovable-tagger";
 
 // https://vitejs.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode }) => {
+  const apiProxyTarget = process.env.VITE_API_PROXY_TARGET ?? "http://localhost:3000";
+
+  return ({
   server: {
     host: "::",
     port: 8080,
@@ -12,7 +15,7 @@ export default defineConfig(({ mode }) => ({
       overlay: false,
     },
     proxy: {
-      "/api": "http://localhost:3000",
+      "/api": apiProxyTarget,
     },
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
@@ -22,4 +25,5 @@ export default defineConfig(({ mode }) => ({
     },
     dedupe: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime", "@tanstack/react-query", "@tanstack/query-core"],
   },
-}));
+  });
+});

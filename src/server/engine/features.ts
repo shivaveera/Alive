@@ -36,6 +36,8 @@ export const FEATURES: FeatureDefinition[] = [
   { id: "folder-structure", name: "Folder Structure Gen", category: "Project", description: "Auto-generate clean project folder structure", defaultEnabled: true },
   { id: "project-templates", name: "Project Templates", category: "Project", description: "Pre-built project templates for common SaaS types", defaultEnabled: false, experimental: true },
   { id: "git-integration", name: "Git Integration", category: "Project", description: "Track changes and create commits from agent outputs", defaultEnabled: true, experimental: true },
+  { id: "autonomous-mode", name: "Autonomous Mode", category: "Project", description: "Allow scheduled heartbeat runs to autonomously trigger agent work", defaultEnabled: true },
+  { id: "auto-promote", name: "Auto-Promote Files", category: "Project", description: "Automatically promote approved files to workspace — recommended for fully autonomous teams", defaultEnabled: true },
 
   // Advanced / Experimental
   { id: "voice-mode", name: "Voice Mode", category: "Experimental", description: "Talk to agents using voice input/output", defaultEnabled: false, experimental: true },

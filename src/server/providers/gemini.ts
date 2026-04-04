@@ -17,6 +17,7 @@ export class GeminiProvider implements AIProvider {
   }
 
   async sendMessage(options: SendMessageOptions): Promise<string> {
+    if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     try {
       const model = this.client.getGenerativeModel({
         model: options.model,
@@ -41,6 +42,7 @@ export class GeminiProvider implements AIProvider {
   }
 
   async *streamMessage(options: SendMessageOptions): AsyncGenerator<StreamChunk> {
+    if (options.signal?.aborted) { yield { type: "error", content: "Aborted" }; return; }
     try {
       const model = this.client.getGenerativeModel({
         model: options.model,

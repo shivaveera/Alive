@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Plus,
   Settings,
@@ -29,6 +29,8 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 
 export default function Dashboard() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [pathPickerOpen, setPathPickerOpen] = useState(false);
   const [browsePath, setBrowsePath] = useState<string | undefined>(undefined);
@@ -77,10 +79,18 @@ export default function Dashboard() {
       setOpen(false);
       setPathPickerOpen(false);
       setForm({ name: '', description: '', folderPath: '' });
-      window.location.href = `/project/${project.id}`;
+      navigate(`/project/${project.id}`);
     },
     onError: (e: any) => toast({ title: 'Failed', description: e.message, variant: 'destructive' }),
   });
+
+  useEffect(() => {
+    const routeState = location.state as { openCreateProject?: boolean } | null;
+    if (!routeState?.openCreateProject) return;
+
+    setOpen(true);
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.pathname, location.state, navigate]);
 
   const stats = [
     { label: "Projects", value: projects.length, icon: FolderOpen },
@@ -365,7 +375,7 @@ export default function Dashboard() {
                     </div>
                     <div className="flex items-center gap-3 flex-wrap">
                       {project.agents.map((agent: any) => (
-                        <div key={agent.name} className="flex items-center gap-1.5 text-xs">
+                        <div key={agent.id ?? `${project.id}-${agent.name}`} className="flex items-center gap-1.5 text-xs">
                           <div className={cn(
                             "w-1.5 h-1.5 rounded-full",
                             agent.status === "active" ? "bg-success" :

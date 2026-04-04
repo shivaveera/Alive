@@ -51,6 +51,8 @@ export default function SettingsPage() {
   const [apiKeyValues, setApiKeyValues] = useState<Record<string, string>>({});
   const [savingProvider, setSavingProvider] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
+  // Tracks inline post-save validation state per provider: "valid" | "invalid" | "unverified" | null
+  const [saveStates, setSaveStates] = useState<Record<string, "valid" | "invalid" | "unverified" | null>>({});
 
   const { data: savedKeys = [] } = useQuery({
     queryKey: ['apiKeys'],
@@ -69,13 +71,34 @@ export default function SettingsPage() {
 
   const handleSaveKey = async (provider: string, apiKey: string) => {
     setSavingProvider(provider);
+    // Clear any previous inline state for this provider while saving
+    setSaveStates(prev => ({ ...prev, [provider]: null }));
     try {
-      await trpcMutation('provider.saveApiKey', { provider, apiKey });
+      const result = await trpcMutation('provider.saveApiKey', { provider, apiKey }) as any;
+      const state: "valid" | "invalid" | "unverified" = result?.validationState ?? "unverified";
+      setSaveStates(prev => ({ ...prev, [provider]: state }));
       setApiKeyValues(prev => ({ ...prev, [provider]: '' }));
       await queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
-      toast({ title: 'API key saved', description: `${provider} key configured.` });
+      if (state === "invalid") {
+        toast({ title: 'Key rejected', description: `${provider} key was rejected by the provider — check your key.`, variant: 'destructive' });
+      }
     } catch (e: any) {
-      toast({ title: 'Save failed', description: e.message, variant: 'destructive' });
+      setSaveStates(prev => ({ ...prev, [provider]: "invalid" }));
+      const msg: string = e?.message ?? String(e);
+      toast({ title: 'Save failed', description: msg, variant: 'destructive' });
+    } finally {
+      setSavingProvider(null);
+    }
+  };
+
+  const handleDeleteKey = async (provider: string) => {
+    setSavingProvider(provider);
+    try {
+      await trpcMutation('provider.deleteApiKey', { provider });
+      await queryClient.invalidateQueries({ queryKey: ['apiKeys'] });
+      toast({ title: 'API key removed', description: `${provider} key deleted.` });
+    } catch (e: any) {
+      toast({ title: 'Delete failed', description: e.message, variant: 'destructive' });
     } finally {
       setSavingProvider(null);
     }
@@ -136,37 +159,64 @@ export default function SettingsPage() {
               <p className="text-xs text-muted-foreground">Configure your LLM provider API keys to run agents.</p>
               {PROVIDERS.map((provider) => {
                 const saved = savedKeyMap.get(provider.id) as any;
-                const isConfigured = saved?.isValid;
+                const persistedState = saved?.validationState ?? (saved?.isValid ? "valid" : null);
+                const postSaveState = saveStates[provider.id] ?? null;
+                const isConfigured = persistedState === "valid" || persistedState === "unverified";
                 return (
-                  <div key={provider.id} className="flex items-center gap-3 p-3 rounded-lg border border-border bg-card/50">
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
-                        <span className="text-sm font-medium text-foreground">{provider.name}</span>
-                        {isConfigured ? (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-green-500/15 text-green-400 font-medium">
-                            Configured {saved?.keyPreview ? `(${saved.keyPreview})` : ''}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">Not set</span>
-                        )}
+                  <div key={provider.id} className="flex flex-col gap-2 p-3 rounded-lg border border-border bg-card/50">
+                    <div className="flex items-center gap-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="text-sm font-medium text-foreground">{provider.name}</span>
+                          {persistedState === "valid" ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-green-500/15 text-green-400 font-medium">
+                              Valid {saved?.keyPreview ? `(${saved.keyPreview})` : ''}
+                            </span>
+                          ) : persistedState === "unverified" ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 font-medium">
+                              Unverified {saved?.keyPreview ? `(${saved.keyPreview})` : ''}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground">Not set</span>
+                          )}
+                        </div>
+                        <input
+                          type="password"
+                          placeholder={provider.placeholder}
+                          value={apiKeyValues[provider.id] ?? ''}
+                          onChange={e => setApiKeyValues(prev => ({ ...prev, [provider.id]: e.target.value }))}
+                          className="w-full text-xs bg-background border border-border rounded px-2 py-1.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                        />
                       </div>
-                      <input
-                        type="password"
-                        placeholder={provider.placeholder}
-                        value={apiKeyValues[provider.id] ?? ''}
-                        onChange={e => setApiKeyValues(prev => ({ ...prev, [provider.id]: e.target.value }))}
-                        className="w-full text-xs bg-background border border-border rounded px-2 py-1.5 text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
-                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="shrink-0 text-xs"
+                        disabled={!apiKeyValues[provider.id] || savingProvider === provider.id}
+                        onClick={() => handleSaveKey(provider.id, apiKeyValues[provider.id]!)}
+                      >
+                        {savingProvider === provider.id ? 'Saving…' : 'Save'}
+                      </Button>
+                      {isConfigured ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="shrink-0 text-xs"
+                          disabled={savingProvider === provider.id}
+                          onClick={() => handleDeleteKey(provider.id)}
+                        >
+                          Remove
+                        </Button>
+                      ) : null}
                     </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="shrink-0 text-xs"
-                      disabled={!apiKeyValues[provider.id] || savingProvider === provider.id}
-                      onClick={() => handleSaveKey(provider.id, apiKeyValues[provider.id]!)}
-                    >
-                      {savingProvider === provider.id ? 'Saving…' : 'Save'}
-                    </Button>
+                    {/* Inline post-save validation indicator */}
+                    {postSaveState === "valid" ? (
+                      <p className="text-xs font-medium text-green-400">Key verified ✓</p>
+                    ) : postSaveState === "invalid" ? (
+                      <p className="text-xs font-medium text-red-400">Key rejected by provider — check your key</p>
+                    ) : postSaveState === "unverified" ? (
+                      <p className="text-xs font-medium text-amber-400">Key saved but could not be verified</p>
+                    ) : null}
                   </div>
                 );
               })}
