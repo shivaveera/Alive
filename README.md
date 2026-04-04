@@ -1,23 +1,94 @@
-# Agent Orchestrator
+# Alive — AI Agent Orchestrator
 
-A full-stack platform for orchestrating teams of AI agents that collaborate on software development tasks. Spawn specialized agents — architects, frontend devs, backend devs, QA engineers — and watch them plan, write code, review diffs, run tests, and sync changes to your local codebase, all from a single browser-based workspace.
+A full-stack platform for orchestrating teams of AI agents that collaborate on software development tasks. Spawn specialized agents — architects, frontend devs, backend devs, QA engineers — each running on a different AI provider, and watch them plan, write code, and build your app in parallel. Preview the result live in an embedded iframe.
 
 ---
 
 ## Features
 
-- **Multi-Agent Teams** — Create role-based agent squads (Team Lead, Architect, Frontend Dev, Backend Dev, QA Engineer, Designer) that coordinate through a delegation workflow
-- **Coordinator-Driven Runs** — A lead agent analyzes your request, breaks it into tasks, dispatches work to specialists, reviews results, and promotes approved changes
-- **Live Workspace** — Agents read and write files in your local project directory with full git branching per session
-- **Diff Review** — Unified diff view for every file change with approve/reject/promote controls
-- **Automated Testing** — QA agent detects and runs project test commands, escalates failures back to the owning agent
-- **Heartbeat System** — Configurable 24/7 autonomous scheduler that periodically reviews project state and triggers work without manual intervention
-- **6 AI Providers** — Anthropic Claude, OpenAI GPT, Google Gemini, DeepSeek, Mistral, DashScope (Qwen/GLM/Kimi) with encrypted key storage
-- **Agent Tools** — Agents can call filesystem tools (read, write, list, search, run commands) during execution for richer interaction with the codebase
-- **Pixel Office** — Retro pixel-art visualization showing agents as animated characters in a virtual office, reflecting their live status
-- **Run Timeline** — Full audit trail of every planning decision, task assignment, tool call, file change, test result, and coordinator review
-- **Feature Flags** — 30+ toggleable capabilities per project (agent tools, autonomous mode, analytics, etc.)
-- **Conversation Memory** — Rolling context window with auto-summarization so agents maintain coherent long-running conversations
+### Multi-Agent Teams
+- 5 role-based agents (Team Lead, Architect, Frontend Dev, Backend Dev, Tester) created automatically for each project
+- Each agent runs on a **different AI provider and model** by default — GLM-5, Qwen 3.5+, Kimi K2.5, DeepSeek V3, GPT-5.4-nano
+- Diverse reasoning styles across your team for better results
+
+### Parallel Execution
+- All agents work **simultaneously** via `Promise.allSettled()` — 5 agents finish in the time of 1
+- Each agent gets an isolated git worktree — no file conflicts between agents
+- Individual agents can be **cancelled mid-flight** without stopping the run
+- Real-time progress tracking per agent (tool calls, token usage, duration)
+
+### Auto-Approve & Auto-Promote
+- File changes are **automatically approved and promoted** to the workspace — no manual diff review required
+- Agents handle their own error recovery; the coordinator reviews and approves sessions automatically
+- Changes go straight from agent output → workspace files → ready for preview
+
+### Live Preview
+- After a run completes, the **preview server starts automatically**
+- Detects project type (Vite, Next.js, React Scripts, static HTML) and runs the right dev command
+- Shows the running app in an **embedded iframe** in the Preview tab
+- Open in a new browser tab with one click, or stop/restart anytime
+
+### Agent Reconnect
+- When an agent fails (wrong model, rate limit, API error), click **Reconnect** to retry with a different provider/model
+- Quick-pick buttons: Kimi K2.5, DeepSeek V3, GLM-5, Qwen 3.5+, GPT-5.4-nano, Haiku 4.5, and more
+- The agent retries its original task with the new model — no need to restart the whole run
+
+### Coordinator-Driven Runs
+- Team Lead analyzes your request, breaks it into tasks, and delegates to **every** team member
+- Project name and description are automatically injected into the planning context
+- After execution, the coordinator reviews all sessions and auto-promotes approved changes
+
+### Pixel Office
+- Retro pixel-art visualization showing agents as animated characters in a virtual office
+- Agent status reflected in real-time (thinking, working, idle, error)
+
+### 7 AI Providers
+- **Anthropic** — Claude Opus, Sonnet, Haiku
+- **OpenAI** — GPT-5.4, GPT-4o, o1, o3
+- **Google Gemini** — Gemini 2.0 Pro/Flash
+- **DeepSeek** — DeepSeek V3, R1
+- **Mistral** — Mistral Large, Codestral
+- **DashScope** — Qwen 3.5+, GLM-5, MiniMax, Qwen Coder
+- **Moonshot (Kimi)** — Kimi K2.5, Kimi K2 Thinking
+
+All keys encrypted at rest with AES-256-GCM.
+
+### Additional Features
+- **Heartbeat System** — 24/7 autonomous scheduler that periodically reviews project state and triggers work
+- **Agent Tools** — Filesystem tools (read, write, list, search, run commands) for direct codebase interaction
+- **Run Timeline** — Full audit trail of every planning decision, task, tool call, file change, and review
+- **Feature Flags** — 30+ toggleable capabilities per project
+- **Conversation Memory** — Rolling context window with auto-summarization
+
+---
+
+## UI Overview
+
+### Dashboard
+The home screen lists all projects with agent counts. Click **+ New Project** to create a project — agents are auto-created with diverse provider/model assignments.
+
+### Project Workspace
+The main workspace has 9 tabs:
+
+| Tab | What it shows |
+|-----|---------------|
+| **Chat** | Conversation with agents, message composer with @mentions, run trigger |
+| **Team** | Agent roster with model, status, task, files count. Error section with reconnect buttons |
+| **Diff** | Unified diff view of all file changes per run |
+| **Files** | File explorer for the workspace directory |
+| **Tests** | Test execution results (command, output, pass/fail) |
+| **Timeline** | Chronological run events — planning, execution, review phases |
+| **Logs** | Raw event stream table with filtering |
+| **Preview** | Live app preview — Start/Stop buttons, embedded iframe, auto-starts after runs |
+| **Live** | Pixel-art agent office showing real-time agent status |
+
+### Settings
+- Add/remove API keys for all 7 providers
+- Keys validated against the provider on save
+- Encrypted storage
+
+### Features
+- Browse and toggle 30+ feature flags per project
 
 ---
 
@@ -26,11 +97,11 @@ A full-stack platform for orchestrating teams of AI agents that collaborate on s
 | Layer | Technology |
 |-------|-----------|
 | **Backend** | Next.js 15 (App Router), tRPC 11, TypeScript 5.8 |
-| **Frontend** | React 18, Vite 5, React Router, TanStack Query |
+| **Frontend** | React 19, Vite 5, React Router, TanStack Query |
 | **Database** | Prisma 6 + SQLite (swappable to Postgres/MySQL) |
 | **UI** | shadcn/ui, Radix UI, TailwindCSS 3, Framer Motion |
 | **AI SDKs** | @anthropic-ai/sdk, openai, @google/generative-ai, @mistralai/mistralai |
-| **Extras** | dnd-kit (drag-and-drop), Recharts (charts), Zustand (state), AES-256-GCM encryption |
+| **Extras** | dnd-kit (drag-and-drop), Recharts, AES-256-GCM encryption |
 
 ---
 
@@ -39,54 +110,58 @@ A full-stack platform for orchestrating teams of AI agents that collaborate on s
 ```
 agent-orchestrator/
 ├── src/
-│   ├── app/                        # Next.js App Router entry
+│   ├── app/
+│   │   └── api/
+│   │       ├── trpc/[trpc]/         # tRPC API handler
+│   │       ├── runs/[id]/stream/    # SSE endpoint for run events
+│   │       └── preview/[projectId]/ # Static file preview server
 │   ├── server/
-│   │   ├── api/routers/            # tRPC procedures (project, agent, run, conversation, ...)
-│   │   ├── engine/                 # Orchestration core
-│   │   │   ├── orchestrator.ts     # Agent messaging & tool-calling loop
-│   │   │   ├── agentRoles.ts       # Role definitions & system prompts
-│   │   │   ├── tools/              # Built-in agent tools (readFile, writeFile, runCommand, ...)
-│   │   │   ├── artifactParser.ts   # Extract code blocks from agent responses
-│   │   │   └── features.ts         # Feature flag definitions
-│   │   ├── providers/              # AI provider implementations
-│   │   │   ├── anthropic.ts        # Claude
-│   │   │   ├── openai.ts           # GPT
-│   │   │   ├── gemini.ts           # Gemini
-│   │   │   ├── deepseek.ts         # DeepSeek
-│   │   │   ├── mistral.ts          # Mistral
-│   │   │   └── dashscope.ts        # Qwen / GLM / Kimi
+│   │   ├── api/routers/             # tRPC procedures (project, agent, run, workspace, ...)
+│   │   ├── engine/
+│   │   │   ├── orchestrator.ts      # Parallel agent dispatch + tool-calling loop
+│   │   │   ├── autonomous.ts        # Multi-round autonomous build mode
+│   │   │   ├── agentTaskState.ts    # In-memory task state machine with AbortController
+│   │   │   ├── agentRoles.ts        # Role definitions & system prompts
+│   │   │   ├── artifactParser.ts    # Extract code blocks from agent responses
+│   │   │   ├── tools/               # Built-in agent tools (readFile, writeFile, runCommand, ...)
+│   │   │   └── features.ts          # Feature flag definitions
+│   │   ├── providers/
+│   │   │   ├── anthropic.ts         # Claude
+│   │   │   ├── openai.ts            # GPT
+│   │   │   ├── gemini.ts            # Gemini
+│   │   │   ├── deepseek.ts          # DeepSeek
+│   │   │   ├── mistral.ts           # Mistral
+│   │   │   ├── dashscope.ts         # Qwen / GLM / MiniMax
+│   │   │   ├── moonshot.ts          # Kimi K2.5 (Moonshot AI)
+│   │   │   └── registry.ts          # Provider factory & cache
 │   │   ├── workbench/
-│   │   │   ├── runService.ts       # Full run lifecycle (plan > execute > test > review)
-│   │   │   ├── heartbeatService.ts # 24/7 autonomous scheduler with stuck-run recovery
-│   │   │   ├── workspaceService.ts # Git branching, file I/O, command execution
-│   │   │   ├── diffService.ts      # File change queries
-│   │   │   └── eventStreamService.ts # Run event logging
+│   │   │   ├── runService.ts        # Full run lifecycle (plan → parallel execute → test → review → auto-promote → preview)
+│   │   │   ├── previewService.ts    # Dev server process manager for live preview
+│   │   │   ├── heartbeatService.ts  # 24/7 autonomous scheduler
+│   │   │   ├── workspaceService.ts  # Git worktrees, file I/O, command execution
+│   │   │   └── eventStreamService.ts # Run event logging + SSE
 │   │   └── lib/
-│   │       ├── encryption.ts       # AES-256-GCM for API key storage
-│   │       ├── apiKeyLoader.ts     # Decrypt & load keys from DB
+│   │       ├── encryption.ts        # AES-256-GCM for API key storage
 │   │       └── conversationMemory.ts # Rolling context & auto-summarization
-│   └── env.js                      # Zod-validated environment config
+│   └── tests/                       # 188 backend tests (vitest)
 │
 ├── frontend/
 │   └── src/
 │       ├── pages/
-│       │   ├── Dashboard.tsx       # Project list & creation
-│       │   ├── ProjectWorkspace.tsx # Main workspace (chat, diffs, tests, timeline, office)
-│       │   ├── SettingsPage.tsx     # API key management
-│       │   └── FeaturesPage.tsx    # Feature flag browser
+│       │   ├── Dashboard.tsx        # Project list & creation
+│       │   ├── ProjectWorkspace.tsx  # Main workspace (9 tabs including Preview)
+│       │   ├── SettingsPage.tsx      # API key management
+│       │   └── FeaturesPage.tsx     # Feature flag browser
 │       ├── components/
-│       │   ├── workbench/          # ComposerPanel, DiffView, FileExplorer, TestsView, RunTimeline
-│       │   ├── pixel-office/       # Retro pixel-art agent visualization engine
-│       │   └── ui/                 # shadcn/ui primitives
+│       │   ├── workbench/           # ComposerPanel, DiffView, TeamActivityBoard, FileExplorer, etc.
+│       │   ├── pixel-office/        # Retro pixel-art agent visualization
+│       │   └── ui/                  # shadcn/ui primitives
 │       └── lib/
-│           └── api.ts              # tRPC client helpers
+│           └── api.ts               # tRPC client helpers
 │
 ├── prisma/
-│   ├── schema.prisma               # Full data model (20+ tables)
-│   └── migrations/                 # Migration history
-│
-├── package.json
-└── .env.example
+│   └── schema.prisma                # Full data model (20+ tables)
+└── .env
 ```
 
 ---
@@ -96,19 +171,18 @@ agent-orchestrator/
 ### Prerequisites
 
 - **Node.js** 18+ (recommended: 20 LTS)
-- **npm**, **pnpm**, or **bun**
-- At least one AI provider API key (OpenAI, Anthropic, etc.)
+- At least one AI provider API key
 
 ### 1. Install Dependencies
 
 ```bash
-git clone <repo-url>
-cd agent-orchestrator
+git clone git@github.com:shivaveera/Alive.git
+cd Alive
 
-# Install root (backend) dependencies
+# Backend
 npm install
 
-# Install frontend dependencies
+# Frontend
 cd frontend && npm install && cd ..
 ```
 
@@ -121,115 +195,103 @@ cp .env.example .env
 Edit `.env`:
 
 ```env
-# SQLite (default) - or switch to PostgreSQL/MySQL
-DATABASE_URL="file:./db.sqlite"
-
-# 32+ character key for encrypting stored API keys
+DATABASE_URL="file:./prisma/db.sqlite"
 ENCRYPTION_KEY="your-random-32-character-string-here"
 ```
 
 ### 3. Set Up Database
 
 ```bash
-# Generate Prisma client & push schema
-npm run db:generate
-npm run db:push
+npx prisma generate
+npx prisma db push
 ```
 
 ### 4. Start Development Servers
 
 ```bash
-# Terminal 1 - Backend (Next.js + tRPC)
+# Terminal 1 — Backend API (port 3000)
 npm run dev
 
-# Terminal 2 - Frontend (Vite)
+# Terminal 2 — Frontend UI (port 8080)
 cd frontend && npm run dev
 ```
 
-- **Backend API**: http://localhost:3000
-- **Frontend UI**: http://localhost:5173
+Open **http://localhost:8080** in your browser.
 
 ### 5. Add API Keys
 
-Open **Settings** in the UI and enter at least one provider key. Keys are encrypted with AES-256-GCM before storage.
+Go to **Settings** in the UI and add keys for any providers you want to use. Recommended: add DashScope, DeepSeek, OpenAI, and Moonshot for the best multi-provider team experience.
 
 ---
 
 ## How It Works
 
-### Run Lifecycle
-
 ```
-User sends prompt ("Build a login page")
-        |
-        v
-+--- PLANNING ----------------------------------------+
-|  Coordinator agent analyzes the request              |
-|  and creates a delegation plan:                      |
-|  - Frontend Dev -> build login form                  |
-|  - Backend Dev -> create auth API endpoint           |
-|  - QA Engineer -> reserved for testing               |
-+------------------------+----------------------------+
-                         |
-                         v
-+--- EXECUTION ---------------------------------------+
-|  Each agent receives its task and works              |
-|  in an isolated git branch:                          |
-|  - Calls tools (readFile, writeFile, ...)            |
-|  - OR returns code in markdown blocks                |
-|  - Artifacts parsed & written to workspace           |
-|  - FileChange records created with diffs             |
-|  (Agent failures are isolated - one crash            |
-|   doesn't kill the whole run)                        |
-+------------------------+----------------------------+
-                         |
-                         v
-+--- TESTING ------------------------------------------+
-|  QA agent detects project commands                   |
-|  (npm test, eslint, tsc) and runs them               |
-|  in each agent's session workspace.                  |
-|  Failures create follow-up tasks.                    |
-+------------------------+----------------------------+
-                         |
-                         v
-+--- REVIEW -------------------------------------------+
-|  Coordinator reviews all sessions:                   |
-|  - Approve -> changes promoted to main               |
-|  - Revise -> task routed back with notes             |
-|  Run status set to completed or                      |
-|  needs-attention.                                    |
-+-----------------------------------------------------+
+User sends prompt ("Build a todo app with expense calculator")
+        │
+        ▼
+┌─── PLANNING ─────────────────────────────────────────────┐
+│  Team Lead (GLM-5) analyzes the request                  │
+│  Project name + description auto-injected as context     │
+│  Creates delegation plan for ALL 5 agents                │
+└────────────────────────┬─────────────────────────────────┘
+                         │
+                         ▼
+┌─── PARALLEL EXECUTION ───────────────────────────────────┐
+│  All agents work SIMULTANEOUSLY (Promise.allSettled):     │
+│                                                          │
+│  Architect (Qwen 3.5+) ──→ architecture + API specs     │
+│  Frontend (Kimi K2.5)  ──→ React components + pages     │
+│  Backend (DeepSeek V3) ──→ API routes + database        │
+│  Tester (GPT-5.4-nano)──→ test plans + test files       │
+│                                                          │
+│  Each in isolated git worktree. Failures don't block     │
+│  others. Agents can be cancelled individually.           │
+└────────────────────────┬─────────────────────────────────┘
+                         │
+                         ▼
+┌─── AUTO-APPROVE & PROMOTE ───────────────────────────────┐
+│  File changes auto-approved (no manual diff review)      │
+│  Coordinator reviews sessions → auto-promotes to         │
+│  workspace. Files appear in project directory instantly.  │
+└────────────────────────┬─────────────────────────────────┘
+                         │
+                         ▼
+┌─── LIVE PREVIEW ─────────────────────────────────────────┐
+│  Preview server auto-starts after run completes          │
+│  Detects Vite/Next/static → runs dev command             │
+│  App visible in Preview tab iframe immediately           │
+└──────────────────────────────────────────────────────────┘
 ```
 
-### Heartbeat (24/7 Autonomous Mode)
+### Agent Reconnect Flow
 
-The heartbeat scheduler runs every 60 seconds and checks each project:
-
-1. **Stuck run recovery** — Runs stuck in "running" for 30+ minutes are auto-failed and cleaned up
-2. **Due check** — If enough time has passed since the last heartbeat (default: 30 min), it triggers
-3. **Context gathering** — Collects recent messages, open tasks, and run history
-4. **Autonomous run** — The team lead agent reviews the state and decides what work to delegate next
-5. **Timestamp update** — `lastHeartbeatAt` is updated to schedule the next check
+```
+Agent fails (API error, rate limit, wrong model)
+        │
+        ▼
+Error shown in Team tab with reconnect buttons:
+  [Kimi K2.5] [DeepSeek V3] [GLM-5] [Qwen 3.5+] [GPT-5.4-nano]
+        │
+        ▼
+Click a button → agent's model is swapped → task retried automatically
+```
 
 ---
 
-## Database Models
+## Default Team Assignment
 
-| Model | Purpose |
-|-------|---------|
-| `Project` | Top-level workspace with team config & heartbeat settings |
-| `Agent` | AI worker with role, provider, model, and system prompt |
-| `Conversation` | Message thread grouping |
-| `Message` | User-to-agent or agent-to-agent communication |
-| `OrchestrationRun` | Full execution trace (planning, execution, testing, review) |
-| `AgentSession` | One agent's isolated workspace within a run |
-| `AgentTask` | Work item assigned to an agent with priority & status |
-| `FileChange` | Code diff with base/next content and approval state |
-| `TestExecution` | Test command output with exit code |
-| `ToolExecution` | Agent tool call log (name, args, result, duration) |
-| `RunEvent` | Granular timeline event for audit trail |
-| `ApiKey` | AES-256-GCM encrypted provider credentials |
-| `ProjectFeature` | Per-project feature flag toggles |
+When you create a new project, agents are auto-assigned across providers:
+
+| Agent | Provider | Model | Role |
+|-------|----------|-------|------|
+| Team Lead | DashScope | glm-5 | Coordinates planning and reviews |
+| Architect | DashScope | qwen3.5-plus | System design and API specs |
+| UI/UX Frontend | Moonshot | kimi-k2.5 | React components and pages |
+| Backend | DeepSeek | deepseek-chat | API routes and database logic |
+| Tester | OpenAI | gpt-5.4-nano | Test plans and QA |
+
+If a provider isn't configured, the system gracefully falls back to available providers with model rotation.
 
 ---
 
@@ -239,22 +301,20 @@ The heartbeat scheduler runs every 60 seconds and checks each project:
 
 | Command | Description |
 |---------|-------------|
-| `npm run dev` | Start Next.js dev server with Turbo |
+| `npm run dev` | Start Next.js dev server with Turbo (port 3000) |
 | `npm run build` | Production build |
-| `npm start` | Run production server |
+| `npm test` | Run 188 backend tests (vitest) |
 | `npm run typecheck` | TypeScript type checking |
-| `npm run db:generate` | Generate Prisma client |
 | `npm run db:push` | Push schema to database |
-| `npm run db:migrate` | Run pending migrations |
 | `npm run db:studio` | Open Prisma Studio GUI |
 
 ### Frontend (`cd frontend`)
 
 | Command | Description |
 |---------|-------------|
-| `npm run dev` | Start Vite dev server |
+| `npm run dev` | Start Vite dev server (port 8080) |
 | `npm run build` | Production build |
-| `npm run preview` | Preview production build |
+| `npm run test` | Run frontend tests |
 
 ---
 
@@ -262,62 +322,13 @@ The heartbeat scheduler runs every 60 seconds and checks each project:
 
 | Provider | Models | Tool Calling |
 |----------|--------|:------------:|
-| **Anthropic** | Claude Opus, Sonnet, Haiku | Yes |
-| **OpenAI** | GPT-4o, GPT-4o-mini, o3 | Yes |
-| **Google** | Gemini 2.5 Pro/Flash | Yes |
-| **DeepSeek** | DeepSeek Chat/Reasoner | Yes |
-| **Mistral** | Mistral Large, Codestral | Yes |
-| **DashScope** | Qwen, GLM, Kimi, MiniMax | Partial |
-
-All keys are encrypted at rest using AES-256-GCM. Keys are validated against the provider on save.
-
----
-
-## Configuration
-
-### Project Settings
-
-Each project has configurable settings in the workspace UI:
-
-- **Team Lead** — Which agent coordinates runs and heartbeats
-- **Shared Memory** — Persistent context injected into every agent's system prompt
-- **Heartbeat** — Enable/disable and set interval (5 min to 24 hours)
-- **Feature Flags** — Toggle agent tools, autonomous mode, analytics, and 30+ other capabilities
-
-### Agent Roles
-
-Built-in role templates with specialized system prompts:
-
-| Role | Description |
-|------|-------------|
-| `senior-dev` | Team lead, code review, architecture decisions |
-| `architect` | System design, technical specifications |
-| `frontend-dev` | UI/UX implementation, React, CSS |
-| `backend-dev` | API design, database, server logic |
-| `qa-engineer` | Testing, quality assurance, CI/CD |
-| `designer` | UI/UX design, wireframes, design systems |
-| `devops` | Infrastructure, deployment, monitoring |
-| `security` | Security audits, vulnerability assessment |
-
----
-
-## Architecture Highlights
-
-### Error Isolation
-
-Each agent's execution is wrapped in its own try/catch. If one agent fails (rate limit, timeout, bad model), the run continues with the remaining agents. Failed sessions are marked with the error for visibility.
-
-### Polling with Grace Window
-
-The frontend polls every 2 seconds while a run is active. When a run completes, polling continues for 8 more seconds to capture any late-arriving diffs, events, or test results that were still being written to the database.
-
-### Stuck Run Recovery
-
-The heartbeat scheduler detects runs that have been in "running" state for over 30 minutes and automatically marks them as failed, unblocking the heartbeat for that project.
-
-### Encrypted Key Storage
-
-API keys are never stored in plaintext. They are encrypted with AES-256-GCM using either the `ENCRYPTION_KEY` environment variable or a derived key from `DATABASE_URL`. Each key uses a unique random IV.
+| **Anthropic** | Claude Opus 4.6, Sonnet 4.6, Haiku 4.5 | Yes |
+| **OpenAI** | GPT-5.4-nano, GPT-4o, GPT-4o-mini, o1, o3-mini | Yes |
+| **Google** | Gemini 2.0 Pro, Flash | No |
+| **DeepSeek** | DeepSeek V3, R1 | No |
+| **Mistral** | Mistral Large, Codestral, Small | No |
+| **DashScope** | Qwen 3.5+, GLM-5, Qwen Coder, MiniMax M2.5 | No |
+| **Moonshot** | Kimi K2.5, Kimi K2 Thinking, Moonshot V1 | Yes |
 
 ---
 
